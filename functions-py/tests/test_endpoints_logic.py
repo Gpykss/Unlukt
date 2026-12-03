@@ -150,3 +150,40 @@ def test_no_show_sweep(db):
     assert jobs.refund_no_show_calls(db) == 1  # the legacy one is left for support
     assert db.data("user_balances/fan")["balance"] == 100
     assert db.data(ref)["status"] == "refunded"
+
+
+# ── Top-ups: paying more, less, or in two parts ──────────────────────────────
+@pytest.fixture
+def topup(db):
+    db.seed("crypto_payments/p9", {"reference": "CRYPTO_9", "userId": "fan", "contentType": "topup",
+                                   "status": "pending_payment"})
+    return db
+
+
+def ipn(status, paid, expected=10.15, price=10.15):
+    return {"order_id": "CRYPTO_9", "payment_id": 9, "payment_status": status, "price_amount": price,
+            "pay_amount": expected, "actually_paid": paid}
+
+
+def test_topup_overpaid_gets_real_amount(topup):
+    payments.handle_ipn(topup, ipn("finished", 20.30))  # sent double
+    assert topup.data("user_balances/fan")["balance"] == 20
+
+
+def test_topup_partial_then_rest(topup):
+    payments.handle_ipn(topup, ipn("partially_paid", 5.075))  # half
+    assert topup.data("user_balances/fan")["balance"] == 5
+    assert topup.data("crypto_payments/p9")["status"] == "partially_paid"
+    payments.handle_ipn(topup, ipn("finished", 10.15))         # sent the rest
+    assert topup.data("user_balances/fan")["balance"] == 10   # +5 more, not +10
+    payments.handle_ipn(topup, ipn("finished", 10.15))         # NowPayments repeats
+    assert topup.data("user_balances/fan")["balance"] == 10
+    history = [topup.data(k) for k in topup.list("transactions/")]
+    assert sorted(t["amount"] for t in history) == [5, 5]
+
+
+def test_late_expired_never_undoes_credit(topup):
+    payments.handle_ipn(topup, ipn("finished", 10.15))
+    payments.handle_ipn(topup, ipn("expired", 10.15))
+    assert topup.data("crypto_payments/p9")["status"] == "completed"
+    assert topup.data("user_balances/fan")["balance"] == 10

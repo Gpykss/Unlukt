@@ -269,30 +269,39 @@ def unlock_post(db, *, fan_uid: str, post_id: str) -> dict:
 
 # ── Crypto top-up ────────────────────────────────────────────────────────────
 def credit_topup(db, *, provider_payment_id: str, fan_uid: str, received_minor: int) -> dict:
-    """Add a CONFIRMED crypto payment to the fan's wallet. Safe to call twice for one payment
-    (NowPayments sends the same webhook more than once)."""
+    """Make sure the fan has been credited `received_minor` IN TOTAL for this crypto payment.
+
+    Called every time NowPayments reports money arriving. It only adds what is still missing:
+      * the same message twice           → already credited, adds 0
+      * paid half, later paid the rest   → first credits the half, then the other half
+      * paid more than the invoice       → credits the real (bigger) amount
+    Returns {"credited": bool, "addedMinor": cents added now}.
+    """
     if not is_int(received_minor) or received_minor <= 0:
         fail("invalid-argument", "Invalid received amount")
     topup_ref = db.document(f"topups/{provider_payment_id}")
-    tx_id = topup_tx_id(provider_payment_id)
 
     def work(tx):
-        if data(tx_get(tx, topup_ref)).get("status") == "credited":
-            return {"credited": False}  # repeated webhook — nothing to do
+        already = int(data(tx_get(tx, topup_ref)).get("receivedMinor") or 0)
+        add = received_minor - already
+        if add <= 0:
+            return {"credited": False, "addedMinor": 0}  # nothing new arrived
+        # first credit keeps the old ID; each later top-up gets its own ledger entry
+        tx_id = topup_tx_id(provider_payment_id) if already == 0 else f"{topup_tx_id(provider_payment_id)}_to{received_minor}"
         lines = [
-            {"account": "external:crypto", "deltaMinor": -received_minor},
-            {"account": f"fan:{fan_uid}", "deltaMinor": received_minor},
+            {"account": "external:crypto", "deltaMinor": -add},
+            {"account": f"fan:{fan_uid}", "deltaMinor": add},
         ]
         assert_balanced(lines)
         tx.set(db.document(f"ledger/{tx_id}"), {"type": "topup", "lines": lines, "idempotencyKey": tx_id,
                                                 "createdAt": SERVER_TIMESTAMP})
-        tx.set(db.document(f"wallets/{fan_uid}"), {"userId": fan_uid, "balanceMinor": INCREMENT(received_minor),
+        tx.set(db.document(f"wallets/{fan_uid}"), {"userId": fan_uid, "balanceMinor": INCREMENT(add),
                                                    "updatedAt": SERVER_TIMESTAMP}, merge=True)
-        tx.set(db.document(f"user_balances/{fan_uid}"), {"userId": fan_uid, "balance": INCREMENT(received_minor / 100),
+        tx.set(db.document(f"user_balances/{fan_uid}"), {"userId": fan_uid, "balance": INCREMENT(add / 100),
                                                          "updatedAt": SERVER_TIMESTAMP}, merge=True)
         tx.set(topup_ref, {"status": "credited", "fanUid": fan_uid, "receivedMinor": received_minor,
                            "creditedAt": SERVER_TIMESTAMP}, merge=True)
-        return {"credited": True}
+        return {"credited": True, "addedMinor": add}
 
     return run_transaction(db, work)
 

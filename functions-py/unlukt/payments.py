@@ -142,19 +142,41 @@ def handle_ipn(db, body: dict) -> str:
         "nowPaymentsUpdatedAt": body.get("updated_at"), "updatedAt": SERVER_TIMESTAMP, "ipnPayload": body,
     }
     if status in ("finished", "confirmed"):
-        if payment.get("status") == "completed":
-            return "already processed"
-        process_payment(db, payment, doc.id, body.get("price_amount"))
+        # No "already processed → stop" here any more: a later message may report MORE money
+        # (overpaid, or the rest of a partial payment). Crediting only adds what's missing.
+        process_payment(db, payment, doc.id, paid_usd(body))
         update["status"] = "completed"
+    elif status == "partially_paid" and payment.get("contentType") == "topup":
+        # They sent less than the invoice: credit what really arrived instead of nothing
+        process_payment(db, payment, doc.id, paid_usd(body))
+        update["status"] = "partially_paid"
     else:
         update["status"] = STATUS_MAP.get(status, status)
+    credited_states = ("completed", "partially_paid")
+    if payment.get("status") in credited_states and update["status"] not in credited_states:
+        update["status"] = payment["status"]  # a late "expired"/"waiting" message never undoes money already credited
     doc.reference.update(update)
     return f"status {update['status']}"
 
 
+def paid_usd(body: dict) -> float:
+    """How many dollars REALLY arrived, from the signed message.
+
+    price_amount   invoice price in USD (e.g. 10.15)
+    pay_amount     crypto they were asked to send for it (e.g. 10.15 USDT)
+    actually_paid  crypto that actually arrived (e.g. 12.00 USDT)
+    → dollars paid = price_amount × actually_paid ÷ pay_amount   (12.00 USDT → $12.00)
+    If the crypto amounts are missing, fall back to the invoice price.
+    """
+    price, expected, actual = num(body.get("price_amount")), num(body.get("pay_amount")), num(body.get("actually_paid"))
+    if price > 0 and expected > 0 and actual > 0:
+        return price * actual / expected
+    return price
+
+
 def process_payment(db, payment: dict, payment_id: str, signed_price_usd) -> None:
-    """Credit a finished payment. The amount comes from the SIGNED message (invoice incl. 1.5% VAT),
-    never from the payment document, which the buyer's browser could have edited."""
+    """Credit a payment. The amount is what the SIGNED message says really arrived (incl. 1.5% VAT,
+    taken off here) — never the payment document, which the buyer's browser could have edited."""
     signed = num(signed_price_usd)
     final_amount = round2(signed / (1 + VAT_RATE)) if signed > 0 else (payment.get("baseAmount") or payment.get("amount"))
     content_type = payment.get("contentType")
@@ -177,12 +199,14 @@ def process_payment(db, payment: dict, payment_id: str, signed_price_usd) -> Non
         if received_minor > 0:
             res = ledger.credit_topup(db, provider_payment_id=str(payment_id or f"topup_{now_ms()}"),
                                       fan_uid=user_id, received_minor=received_minor)
-            if res["credited"]:
-                bal = data(db.document(f"user_balances/{user_id}").get()).get("balance") or final_amount
-                db.collection("transactions").add({
-                    "userId": user_id, "amount": final_amount, "type": "topup", "description": "Wallet top-up (Crypto)",
-                    "paymentId": payment_id, "balanceAfter": bal, "createdAt": SERVER_TIMESTAMP,
-                })
+            if not res["credited"]:
+                return  # nothing new arrived — no history row, no second notification
+            added = res["addedMinor"] / 100
+            bal = data(db.document(f"user_balances/{user_id}").get()).get("balance") or added
+            db.collection("transactions").add({
+                "userId": user_id, "amount": added, "type": "topup", "description": "Wallet top-up (Crypto)",
+                "paymentId": payment_id, "balanceAfter": bal, "createdAt": SERVER_TIMESTAMP,
+            })
     elif content_type == "tip":
         db.collection("tips").add({"fromUserId": user_id, "toCreatorId": creator_id, "paymentId": payment_id,
                                    "amount": final_amount, "paymentType": "crypto", "createdAt": SERVER_TIMESTAMP})

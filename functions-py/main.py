@@ -284,8 +284,12 @@ def createPayment(req: https_fn.Request) -> https_fn.Response:
 
 @https_fn.on_request(secrets=[NOWPAYMENTS_IPN_SECRET])
 def nowpaymentsWebhook(req: https_fn.Request) -> https_fn.Response:
-    """NowPayments tells us a payment's status. We always answer 200 (except a bad signature),
-    otherwise NowPayments keeps retrying."""
+    """NowPayments tells us a payment's status.
+
+    200 = "got it, done". If something breaks on OUR side we answer 500 instead, so NowPayments
+    sends the message again a bit later — crediting only adds what's missing, so a retry can
+    never credit twice.
+    """
     if req.method != "POST":
         return https_fn.Response("Method Not Allowed", status=405)
     body = req.get_json(silent=True) or {}
@@ -297,7 +301,8 @@ def nowpaymentsWebhook(req: https_fn.Request) -> https_fn.Response:
     try:
         log.info("IPN result: %s", payments.handle_ipn(db(), body))
     except Exception:  # noqa: BLE001
-        log.exception("Webhook error")
+        log.exception("Webhook error — asking NowPayments to retry")
+        return https_fn.Response("Temporary error, please retry", status=500)
     return https_fn.Response("OK", status=200)
 
 
