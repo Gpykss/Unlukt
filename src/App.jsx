@@ -30,6 +30,7 @@ const CreatorProfile = lazy(() => import('./pages/CreatorProfile/CreatorProfile'
 
 // Pages - Non-critical / Heavy internal views (loaded lazily)
 const VerifyEmail = lazy(() => import('./pages/Auth/VerifyEmail'));
+const AuthAction = lazy(() => import('./pages/Auth/AuthAction'));
 const Feed = lazy(() => import('./pages/Feed/Feed'));
 const Dashboard = lazy(() => import('./pages/Dashboard/Dashboard'));
 const CreatorAnalytics = lazy(() => import('./pages/Analytics/Analytics'));
@@ -79,7 +80,7 @@ const SubscriptionsManagement = lazy(() => import('./pages/Admin/Subscriptions')
 
 // Pages that should have NO navigation chrome
 const NO_NAV_PATHS = new Set([
-  '/', '/login', '/register', '/verify-email', '/complete-profile',
+  '/', '/login', '/register', '/verify-email', '/complete-profile', '/auth/action',
   '/legal/privacy', '/legal/terms', '/help', '/about',
 ]);
 
@@ -150,6 +151,8 @@ function AppContent() {
             <Route path="/support" element={<Support />} />
 
             {/* Auth required but no email verification */}
+            {/* Email links: verify email / reset password */}
+            <Route path="/auth/action" element={<AuthAction />} />
             <Route path="/verify-email" element={<ProtectedRoute requireVerification={false}><VerifyEmail /></ProtectedRoute>} />
             <Route path="/complete-profile" element={<ProtectedRoute requireVerification={false}><CompleteProfile /></ProtectedRoute>} />
 

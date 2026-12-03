@@ -12,7 +12,7 @@ import {
   collection, query, where, orderBy, getDocs,
   getCountFromServer
 } from 'firebase/firestore';
-import { db, functions } from '../../config/firebase';
+import { db, functions, fnName } from '../../config/firebase';
 import { httpsCallable } from 'firebase/functions';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -92,7 +92,7 @@ export default function NGNPayments() {
     setActing(payment.id);
     try {
       // Server: re-checks status, recomputes dollars from the naira amount, credits once
-      const res = await httpsCallable(functions, 'adminTopup')({ kind: 'ngn', paymentId: payment.id });
+      const res = await httpsCallable(functions, fnName('adminTopup'))({ kind: 'ngn', paymentId: payment.id });
       if (res.data?.credited != null && Math.abs(res.data.credited - (payment.amountUSD || 0)) > 0.01) {
         alert(`Credited $${res.data.credited.toFixed(2)} (re-calculated from ₦${payment.amountNGN?.toLocaleString()} at today's rate).`);
       }
@@ -110,7 +110,7 @@ export default function NGNPayments() {
   const handleReject = async (payment) => {
     setActing(payment.id);
     try {
-      await httpsCallable(functions, 'adminTopup')({
+      await httpsCallable(functions, fnName('adminTopup'))({
         kind: 'ngn', paymentId: payment.id, approve: false, note: rejectNote.trim() || 'Payment could not be verified.',
       });
       setShowRejectBox(null);

@@ -35,7 +35,11 @@ service cloud.firestore {
                                 'ambassadorNumber', 'ambassadorSince', 'signupSource'])
         // kycData may only be removed (it moved to the private kyc/{uid} doc)
         && (!changed().hasAny(['kycData']) || !('kycData' in request.resource.data))
-        && (!changed().hasAny(['role']) || request.resource.data.role in ['creator', 'fan', 'user'])
+        // Creator status comes from an approved identity check (set by an admin), never self-service
+        && (!changed().hasAny(['role']) || request.resource.data.role in ['fan', 'user']
+            || (request.resource.data.role == 'creator' && resource.data.get('kycStatus', 'none') == 'approved'))
+        && (!changed().hasAny(['isCreator']) || request.resource.data.get('isCreator', false) != true
+            || resource.data.get('kycStatus', 'none') == 'approved')
         && (!changed().hasAny(['kycStatus']) || request.resource.data.kycStatus == 'pending')
         && !changed().hasAny(['ambassadorBalance', 'totalCommissionEarned',
                               'subscribersCount', 'subscriberCount', 'subscribers', 'postCount'])
@@ -60,8 +64,9 @@ service cloud.firestore {
     function safeNewUser() {
       return request.resource.data.get('isAdmin', false) != true
         && request.resource.data.get('isAmbassador', false) != true
+        && request.resource.data.get('isCreator', false) != true
         && request.resource.data.get('isVerified', false) != true
-        && !(request.resource.data.get('role', 'user') in ['admin', 'ambassador'])
+        && !(request.resource.data.get('role', 'user') in ['admin', 'ambassador', 'creator'])
         && !(request.resource.data.get('kycStatus', 'none') in ['approved'])
         && request.resource.data.get('ambassadorBalance', 0) == 0
         && request.resource.data.get('referralCode', null) == null

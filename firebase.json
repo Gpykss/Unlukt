@@ -11,6 +11,19 @@
         "firebase-debug.*.log",
         "*.local"
       ]
+    },
+    {
+      "source": "functions-py",
+      "codebase": "python",
+      "runtime": "python312",
+      "ignore": [
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        "tests",
+        "*.local",
+        "service-account*.json"
+      ]
     }
   ],
   "firestore": {

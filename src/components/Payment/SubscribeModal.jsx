@@ -15,6 +15,7 @@ import {
   getPriceForDuration,
   getCreatorDiscount,
   getSubscription,
+  cancelSubscription,
   DURATIONS,
 } from '../../services/subscriptionService';
 import { getCreatorTiers, DEFAULT_TIERS, getTierBadge } from '../../services/tierService';
@@ -32,7 +33,11 @@ const DURATION_PERKS = {
   monthly: ['Full access for 30 days', 'All subscriber posts', 'DM access', 'Best value'],
 };
 
-export default function SubscribeModal({ isOpen, onClose, creator, initialTier = 'supporter', onSuccess }) {
+const TIER_LABEL = { supporter: '🌱 Supporter', vip: '⭐ VIP', superfan: '👑 Superfan' };
+const toMs = (ts) => (ts?.toMillis ? ts.toMillis() : ts?.seconds ? ts.seconds * 1000 : ts ? new Date(ts).getTime() : 0);
+const niceDate = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+export default function SubscribeModal({ isOpen, onClose, creator, initialTier = 'supporter', onSuccess, onCancelled }) {
   const navigate = useNavigate();
   const { currentUser } = useAuth();
 
@@ -44,6 +49,11 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
   const [subscribing, setSubscribing] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
+  // The fan's current plan with this creator, if any
+  const [currentSub, setCurrentSub] = useState(null);
+  const [doneInfo, setDoneInfo] = useState(null);       // { mode, expiresAt } after paying
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   // Fetch creator's configured tiers
   useEffect(() => {
@@ -92,6 +102,8 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
       setSuccess(false);
       setError('');
       setSelectedDuration('monthly');
+      setConfirmCancel(false);
+      setDoneInfo(null);
       return;
     }
     if (currentUser) {
@@ -102,6 +114,13 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
         getCreatorDiscount(creator.uid),
         currentUser ? getSubscription(currentUser.uid, creator.uid) : Promise.resolve(null),
       ]).then(([data, prevSub]) => {
+        setCurrentSub(prevSub || null);
+        // Open on the plan they already have, so it is clear what is current and what is a change
+        const ends = prevSub?.expiresAt?.toMillis ? prevSub.expiresAt.toMillis() : 0;
+        if (prevSub && ['active', 'cancelled'].includes(prevSub.status) && ends > Date.now()) {
+          setSelectedTier(prevSub.tier || 'supporter');
+          setSelectedDuration(prevSub.duration || 'monthly');
+        }
         if (!data) return;
         // "First month" deals are for new subscribers only (same rule the server charges by)
         const active =
@@ -120,6 +139,35 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
 
   const selectedPrice = getPrice(selectedDuration);
   const hasEnoughBalance = balance !== null && balance >= selectedPrice;
+
+  // ── Current plan (same rules the server enforces) ──
+  //  same plan while it is running  → nothing to pay; renewing opens only in its last days
+  //  a different plan               → full price, starts today, time left on the old one is lost
+  const subEnds = currentSub ? toMs(currentSub.expiresAt) : 0;
+  const subLive = !!currentSub && ['active', 'cancelled'].includes(currentSub.status) && subEnds > Date.now();
+  const curTier = currentSub?.tier || 'supporter';
+  const curDuration = currentSub?.duration || 'monthly';
+  const samePlan = subLive && curTier === selectedTier && curDuration === selectedDuration;
+  const renewWindowMs = Math.min(3, (DURATIONS[selectedDuration]?.days ?? 30) / 2) * 24 * 3600 * 1000;
+  const canRenew = samePlan && subEnds - Date.now() <= renewWindowMs;
+  const alreadyOnPlan = samePlan && !canRenew;
+  const payLabel = !subLive ? 'Subscribe' : samePlan ? 'Renew' : `Switch to ${TIER_LABEL[selectedTier] || 'this plan'}`;
+
+  const handleCancel = async () => {
+    if (!currentUser || !creator?.uid) return;
+    setError('');
+    try {
+      setCancelling(true);
+      await cancelSubscription(currentUser.uid, creator.uid);
+      setCurrentSub((prev) => (prev ? { ...prev, status: 'cancelled' } : prev));
+      setConfirmCancel(false);
+      if (onCancelled) onCancelled();
+    } catch (e) {
+      setError('Could not cancel just now. Please try again.');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const getSavings = (duration) => {
     const original   = getOriginalPrice(duration);
@@ -142,6 +190,7 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
 
   const handleSubscribe = async () => {
     if (!currentUser) { navigate(authUrl(herePath())); return; }
+    if (alreadyOnPlan) return; // already paid for: nothing to charge
     if (!hasEnoughBalance) {
       navigate('/wallet', { state: { returnTo: window.location.pathname } });
       onClose();
@@ -150,7 +199,7 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
     setError('');
     try {
       setSubscribing(true);
-      await subscribeToCreator(
+      const done = await subscribeToCreator(
         currentUser.uid,
         creator.uid,
         selectedDuration,
@@ -160,6 +209,8 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
         selectedTier,
         selectedPrice
       );
+      setDoneInfo({ mode: done.mode, expiresAt: done.expiresAt });
+      setCurrentSub({ status: 'active', tier: selectedTier, duration: selectedDuration, expiresAt: done.expiresAt });
       setSuccess(true);
       if (onSuccess) onSuccess(selectedDuration, selectedTier);
     } catch (e) {
@@ -204,13 +255,17 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
               >
                 <CheckCircle className="w-10 h-10 text-rose-500" />
               </motion.div>
-              <h3 className="text-2xl font-bold text-gray-900 mb-2">Subscribed! 🎉</h3>
+              <h3 className="text-2xl font-bold text-gray-900 mb-2">
+                {doneInfo?.mode === 'switch' ? 'Plan changed 🎉' : doneInfo?.mode === 'renew' ? 'Renewed 🎉' : 'Subscribed! 🎉'}
+              </h3>
               <p className="text-gray-600 mb-1">
                 You now have <span className="font-bold">{DURATIONS[selectedDuration].label}</span> access to{' '}
                 <span className="font-bold">{creator.name || creator.displayName}</span>
               </p>
               <p className="text-sm text-gray-400 mb-6">
-                Valid for {DURATIONS[selectedDuration].days} day{DURATIONS[selectedDuration].days > 1 ? 's' : ''}
+                {doneInfo?.expiresAt
+                  ? `Active until ${niceDate(new Date(doneInfo.expiresAt).getTime())}`
+                  : `Valid for ${DURATIONS[selectedDuration].days} day${DURATIONS[selectedDuration].days > 1 ? 's' : ''}`}
               </p>
               <button onClick={handleClose} className="w-full py-3 bg-rose-500 hover:bg-rose-600 text-white rounded-xl font-bold transition">
                 Start Exploring
@@ -247,6 +302,43 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
                     <X className="w-5 h-5 text-gray-500" />
                   </button>
                 </div>
+
+                {/* Current plan */}
+                {subLive && (
+                  <div className="mx-5 mb-4 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                    <p className="text-sm font-bold text-emerald-900">
+                      Your plan: {TIER_LABEL[curTier] || curTier} · {DURATIONS[curDuration]?.label || 'Monthly'}
+                    </p>
+                    <p className="text-xs text-emerald-800 mt-0.5">
+                      {currentSub.status === 'cancelled'
+                        ? `Cancelled. You keep access until ${niceDate(subEnds)}.`
+                        : `Active until ${niceDate(subEnds)}. It does not renew by itself.`}
+                    </p>
+                    {currentSub.status === 'active' && !confirmCancel && (
+                      <button type="button" onClick={() => setConfirmCancel(true)}
+                        className="mt-2 text-xs font-semibold text-emerald-900 underline">
+                        Cancel subscription
+                      </button>
+                    )}
+                    {confirmCancel && (
+                      <div className="mt-2 pt-2 border-t border-emerald-200">
+                        <p className="text-xs text-emerald-900">
+                          Cancel this plan? You keep access until {niceDate(subEnds)}. There is no refund.
+                        </p>
+                        <div className="flex gap-2 mt-2">
+                          <button type="button" onClick={handleCancel} disabled={cancelling}
+                            className="px-3 py-1.5 rounded-lg bg-gray-900 text-white text-xs font-bold disabled:opacity-60">
+                            {cancelling ? 'Cancelling…' : 'Yes, cancel'}
+                          </button>
+                          <button type="button" onClick={() => setConfirmCancel(false)} disabled={cancelling}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 text-xs font-bold">
+                            Keep my plan
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Wallet balance */}
                 <div className={`mx-5 mb-4 px-4 py-2.5 rounded-xl flex items-center justify-between text-sm ${
@@ -407,13 +499,22 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
 
               {/* CTA — always pinned at bottom */}
               <div className="px-5 py-4 border-t border-gray-100 flex-shrink-0 bg-white">
-                {!hasEnoughBalance && balance !== null ? (
+                {alreadyOnPlan ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="w-full py-4 bg-gray-200 text-gray-500 rounded-xl font-bold flex items-center justify-center space-x-2 cursor-not-allowed"
+                  >
+                    <CheckCircle className="w-5 h-5" />
+                    <span>This is your current plan</span>
+                  </button>
+                ) : !hasEnoughBalance && balance !== null ? (
                   <button
                     onClick={() => { handleClose(); navigate('/wallet'); }}
                     className="w-full py-4 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold transition flex items-center justify-center space-x-2"
                   >
                     <Wallet className="w-5 h-5" />
-                    <span>Add Funds to Subscribe</span>
+                    <span>Add Funds to {subLive ? (samePlan ? 'Renew' : 'Switch') : 'Subscribe'}</span>
                   </button>
                 ) : (
                   <button
@@ -423,12 +524,18 @@ export default function SubscribeModal({ isOpen, onClose, creator, initialTier =
                   >
                     {subscribing
                       ? <Loader2 className="w-5 h-5 animate-spin" />
-                      : <><Lock className="w-5 h-5" /><span>Subscribe • ${selectedPrice.toFixed(2)}</span></>
+                      : <><Lock className="w-5 h-5" /><span>{payLabel} • ${selectedPrice.toFixed(2)}</span></>
                     }
                   </button>
                 )}
                 <p className="text-center text-xs text-gray-400 mt-2">
-                  Deducted from your wallet instantly. Cancel anytime.
+                  {alreadyOnPlan
+                    ? `Paid until ${niceDate(subEnds)}. You can renew in its last days, or pick a different plan.`
+                    : subLive && !samePlan
+                      ? 'Charged in full now. The new plan starts today; time left on your current plan is not refunded or carried over.'
+                      : canRenew
+                        ? `Adds ${DURATIONS[selectedDuration]?.days ?? 30} day${(DURATIONS[selectedDuration]?.days ?? 30) > 1 ? 's' : ''} on to the end of your current plan.`
+                        : 'Deducted from your wallet once. It does not renew by itself.'}
                 </p>
               </div>
             </>

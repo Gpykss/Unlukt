@@ -2,7 +2,7 @@
 // Locked posts and PPV messages only carry a blurred preview publicly. People with access get the
 // real media from the server (`getMedia`), which checks the unlock / subscription first.
 import { httpsCallable } from 'firebase/functions';
-import { functions } from '../config/firebase';
+import { functions, fnName } from '../config/firebase';
 
 const cache = new Map(); // key -> { at, value | promise }
 const TTL = 50 * 60 * 1000; // signed links last 1h
@@ -15,7 +15,7 @@ const cached = (key, load) => {
   return value;
 };
 
-const getMediaFn = () => httpsCallable(functions, 'getMedia', { timeout: 20000 });
+const getMediaFn = () => httpsCallable(functions, fnName('getMedia'), { timeout: 20000 });
 
 /** Real media items for a post the viewer can see: [{ url, type, width, height }] */
 export const getPostMedia = (postId) =>

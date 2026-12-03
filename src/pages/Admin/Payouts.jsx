@@ -5,7 +5,7 @@ import { CreditCard, CheckCircle, XCircle, Clock, ArrowLeft, Loader2, AlertCircl
 import { useNavigate } from 'react-router-dom';
 import { collection, query, orderBy, getDocs, updateDoc, doc, serverTimestamp, increment } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../../config/firebase';
+import { db, functions, fnName } from '../../config/firebase';
 import { getUserProfile } from '../../services/firestoreService';
 
 export default function Payouts() {
@@ -78,7 +78,7 @@ export default function Payouts() {
     try {
       setProcessingId(request.id);
       if (request.source === 'payouts') {
-        const approveFn = httpsCallable(functions, 'approvePayout');
+        const approveFn = httpsCallable(functions, fnName('approvePayout'));
         await approveFn({ payoutId: request.id, txHash: txHash.trim() });
       } else {
         await updateDoc(doc(db, 'payout_requests', request.id), {
@@ -106,7 +106,7 @@ export default function Payouts() {
     try {
       setProcessingId(request.id);
       if (request.source === 'payouts') {
-        const rejectFn = httpsCallable(functions, 'rejectPayout');
+        const rejectFn = httpsCallable(functions, fnName('rejectPayout'));
         await rejectFn({ payoutId: request.id, reason: reason.trim() || 'Rejected by admin' });
       } else {
         await updateDoc(doc(db, 'payout_requests', request.id), {

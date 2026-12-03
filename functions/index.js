@@ -29,6 +29,16 @@ const RESEND_API_KEY = defineSecret("RESEND_API_KEY");
 const BUNNY_STORAGE_ZONE = "unlukt";
 const BUNNY_STORAGE_HOST = "storage.bunnycdn.com";
 const BUNNY_PULL_ZONE = "https://unlukt.b-cdn.net";
+const SITE_URL = "https://unlukt.com";
+
+// Email links (verify email, reset password) open a page on unlukt.com itself. Firebase's own
+// link page lives on another domain, and the site's API key refuses requests from there (403),
+// which is why verification links used to say "expired or already used".
+function siteActionLink(firebaseLink, mode) {
+  const code = new URL(firebaseLink).searchParams.get("oobCode");
+  if (!code) throw new Error("No action code in link");
+  return `${SITE_URL}/auth/action?mode=${mode}&oobCode=${encodeURIComponent(code)}`;
+}
 
 // ========== AGORA TOKEN GENERATION ==========
 // ── Security helpers ─────────────────────────────────────────────────────────
@@ -85,7 +95,9 @@ exports.getAgoraToken = onRequest(
         const decoded = await admin.auth().verifyIdToken(token);
         const uid = decoded.uid;
 
-        const { channelName, bookingId, creatorId, isLivestream } = req.body || {};
+        // renewTicket: viewer tapped "Keep watching" (buy the next hour now)
+        // noPurchase: automatic token refresh — never charge, just say the ticket ran out
+        const { channelName, bookingId, creatorId, isLivestream, renewTicket, noPurchase } = req.body || {};
         if (!channelName) return res.status(400).json({ error: "channelName is required" });
 
         const db = admin.firestore();
@@ -126,13 +138,17 @@ exports.getAgoraToken = onRequest(
               .where("userId", "==", uid)
               .where("creatorId", "==", resolvedCreatorId)
               .where("expiresAt", ">", now)
-              .limit(1)
               .get();
+            const latestExpiryMs = ticketsSnap.docs.reduce((mx, d) => {
+              const e = d.get("expiresAt");
+              const ms = e && e.toMillis ? e.toMillis() : 0;
+              return ms > mx ? ms : mx;
+            }, 0);
 
             // Creator chooses free or paid lives (users/{creator}.livestreamFree; unset = free)
             // Free or paid: what the live room shows (room settings) wins over the profile field
             let isFreeLive = true;
-            if (ticketsSnap.empty) {
+            if (ticketsSnap.empty || renewTicket) {
               const roomSettings = roomSnap.exists ? roomSnap.get("settings") : null;
               if (roomSettings && typeof roomSettings.entryFree === "boolean") {
                 isFreeLive = roomSettings.entryFree;
@@ -142,11 +158,15 @@ exports.getAgoraToken = onRequest(
               }
             }
 
-            if (ticketsSnap.empty && !isFreeLive) {
-              // No ticket yet → buy a 1-hour ticket (server price, standard 80/90/5 split, idempotent per hour)
+            if (ticketsSnap.empty && !isFreeLive && noPurchase) {
+              return res.status(402).json({ error: "TICKET_EXPIRED" });
+            }
+            if (!isFreeLive && (ticketsSnap.empty || renewTicket)) {
+              // No ticket yet → buy a 1-hour ticket (server price, standard 80/90/5 split, idempotent per hour).
+              // Renewal → one more hour, added on top of the ticket that's still running.
               const { buyLiveTicket } = require("./src/money");
               try {
-                await buyLiveTicket(db, uid, resolvedCreatorId);
+                await buyLiveTicket(db, uid, resolvedCreatorId, { extendFromMs: renewTicket && latestExpiryMs ? latestExpiryMs : null });
               } catch (e) {
                 if (/Insufficient/i.test(e.message || "")) throw new Error("INSUFFICIENT_FUNDS");
                 throw e;
@@ -662,7 +682,7 @@ exports.sendCustomVerification = onRequest(
           return res.status(429).json({ error: "Too many requests — check your inbox or try again later" });
         }
 
-        const actionLink = await admin.auth().generateEmailVerificationLink(email);
+        const actionLink = siteActionLink(await admin.auth().generateEmailVerificationLink(email), "verifyEmail");
         const resend = new Resend(RESEND_API_KEY.value());
         
         await resend.emails.send({
@@ -772,7 +792,7 @@ exports.sendCustomPasswordReset = onRequest(
           return res.status(200).json({ success: true });
         }
 
-        const actionLink = await admin.auth().generatePasswordResetLink(email);
+        const actionLink = siteActionLink(await admin.auth().generatePasswordResetLink(email), "resetPassword");
         const resend = new Resend(RESEND_API_KEY.value());
         
         await resend.emails.send({
@@ -1071,6 +1091,8 @@ exports.subscriptionExpiryReminder = onSchedule(
       const userSnap = await db.collection("users").doc(sub.userId).get();
       if (!userSnap.exists) continue;
       const user = userSnap.data();
+      // emails are private (user_private / Auth), not on the public profile
+      user.email = await emailOf(sub.userId, user.email || "");
       if (!user.email) continue;
 
       // Get creator info

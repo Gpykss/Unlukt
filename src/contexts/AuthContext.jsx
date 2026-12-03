@@ -11,7 +11,7 @@ import {
   FacebookAuthProvider,
   signInWithPopup
 } from 'firebase/auth';
-import { auth, db } from '../config/firebase';
+import { auth, db, fnUrl } from '../config/firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { createUserProfile, getUserProfile } from '../services/firestoreService';
 import { updateUserOnlineStatus } from '../services/messageService';
@@ -37,10 +37,8 @@ export function AuthProvider({ children }) {
       const token = await auth.currentUser?.getIdToken();
       if (!token) return;
 
-      const functionsUrl = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL ||
-        'https://us-central1-ogfans-2d4a6.cloudfunctions.net';
-
-      await fetch(`${functionsUrl}/sendSocialWelcomeEmail`, {
+      
+      await fetch(fnUrl('sendSocialWelcomeEmail'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -74,10 +72,8 @@ export function AuthProvider({ children }) {
 
       // Send custom verification email via Firebase Function
       const token = await userCredential.user.getIdToken();
-      const functionsUrl = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL ||
-        'https://us-central1-ogfans-2d4a6.cloudfunctions.net';
-
-      await fetch(`${functionsUrl}/sendCustomVerification`, {
+      
+      await fetch(fnUrl('sendCustomVerification'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -228,10 +224,8 @@ export function AuthProvider({ children }) {
       throw new Error('No authenticated user. Please log in again.');
     }
     const token = await currentUser.getIdToken();
-    const functionsUrl = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL ||
-      'https://us-central1-ogfans-2d4a6.cloudfunctions.net';
-
-    const response = await fetch(`${functionsUrl}/sendCustomVerification`, {
+    
+    const response = await fetch(fnUrl('sendCustomVerification'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

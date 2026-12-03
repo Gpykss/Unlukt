@@ -20,7 +20,7 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 
-import { db, functions } from '../config/firebase';
+import { db, functions, fnName } from '../config/firebase';
 import { httpsCallable } from 'firebase/functions';
 import { createLikeNotification, createCommentNotification } from './notificationService';
 import { hasActiveSubscription } from './messageService';
@@ -162,7 +162,7 @@ export const createPost = async (userId, postData) => {
     // Locked (subscribers / paid) posts with media are created by the server, so the real file
     // URLs are stored privately from the start and only blurred previews are public.
     if (cleanPostData.type !== 'free' && cleanImages.length > 0) {
-      const res = await httpsCallable(functions, 'publishPost', { timeout: 60000 })({
+      const res = await httpsCallable(functions, fnName('publishPost'), { timeout: 60000 })({
         post: { ...cleanPostData, createdAt: null, updatedAt: null },
       });
       return {
@@ -435,7 +435,8 @@ export const addComment = async (postId, userId, commentText, userProfile) => {
         const subSnap = await getDoc(doc(db, 'subscriptions', `${userId}_${postData.userId}`));
         if (subSnap.exists()) {
           const sub = subSnap.data();
-          if (sub.status === 'active') {
+          const ends = sub.expiresAt?.toDate?.();
+          if (['active', 'cancelled'].includes(sub.status) && (!ends || ends > new Date())) {
             userTier = sub.tier || 'supporter';
           }
         }

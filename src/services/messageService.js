@@ -71,7 +71,8 @@ export const canMessage = async (user1Id, user2Id) => {
     const checkSubscription = (subDoc) => {
       if (!subDoc.exists()) return false;
       const data = subDoc.data();
-      if (data.status !== 'active') return false;
+      // A cancelled plan is still paid for until it runs out
+      if (!['active', 'cancelled'].includes(data.status)) return false;
       if (data.expiresAt) {
         const expiresAt = data.expiresAt.toDate ? data.expiresAt.toDate() : new Date(data.expiresAt);
         if (expiresAt < new Date()) return false;
@@ -543,7 +544,7 @@ export const hasActiveSubscription = async (userId, creatorId) => {
     if (!subscriptionSnap.exists()) return false;
     const subscription = subscriptionSnap.data();
     const expiresAt = subscription.expiresAt?.toDate();
-    return subscription.status === 'active' && expiresAt > new Date();
+    return ['active', 'cancelled'].includes(subscription.status) && expiresAt > new Date();
   } catch (error) {
     console.error('❌ Error checking subscription:', error);
     return false;
@@ -698,4 +699,4 @@ export const sendCreatorAutoMessage = async (creatorId, fanId, type = 'follow') 
   } catch (error) {
     console.warn(`⚠️ Failed to send automated ${type} message:`, error);
   }
-};
+};

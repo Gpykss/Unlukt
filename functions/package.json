@@ -10,7 +10,7 @@
     "test": "node --test test/money.test.js test/media.test.js test/growth.test.js src/ledger-math.test.js src/bunny.test.js"
   },
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "index.js",
   "dependencies": {

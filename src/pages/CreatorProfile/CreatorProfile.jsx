@@ -26,7 +26,7 @@ import TipModal from '../../components/Modals/TipModal';
 import SubscribeModal from '../../components/Payment/SubscribeModal';
 import { getCreatorTiers, getUserTier, getTierBadge } from '../../services/tierService';
 import { doc, getDoc, collection, query, where, getDocs, onSnapshot } from 'firebase/firestore';
-import { db } from '../../config/firebase';
+import { db, fnUrl } from '../../config/firebase';
 import { useContentSettings } from '../../hooks/useContentSettings';
 import { useDataLite } from '../../contexts/DataLiteContext';
 import { getPostImage } from '../../utils/imageHelpers';
@@ -513,7 +513,7 @@ export default function CreatorProfile() {
     try {
       const idToken = await currentUser.getIdToken(true);
       const channelName = `livestream_${creator.uid}`;
-      const res = await fetch(import.meta.env.VITE_FIREBASE_FUNCTIONS_URL + '/getAgoraToken', {
+      const res = await fetch(fnUrl('getAgoraToken'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1237,11 +1237,12 @@ export default function CreatorProfile() {
           setIsSubscribed(true);
           setUserTier(tier || selectedTierForModal || 'supporter');
           setShowSubscribeModal(false);
-          // Optimistically increment subscriber count immediately
-          setCreator(prev => ({ ...prev, subscribers: (prev?.subscribers || 0) + 1 }));
+          // A new subscriber adds one; renewing or switching plan does not
+          if (!isSubscribed) setCreator(prev => ({ ...prev, subscribers: (prev?.subscribers || 0) + 1 }));
           // Then refresh from Firestore after delay to confirm
           setTimeout(() => refreshCreatorCounts(), 2000);
         }}
+        onCancelled={() => setTimeout(() => refreshCreatorCounts(), 2000)}
       />
 
       {/* Livestream Ticket Purchase Modal */}

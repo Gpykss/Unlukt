@@ -235,6 +235,13 @@ async function unlockMessage(input) {
       createdAt: now,
     });
 
+    // The fan's wallet history row (same shape as every other purchase)
+    tx.set(db.doc(`transactions/${txId}_debit`), {
+      userId: fanUid, creatorId, amount: -priceMinor / 100, type: "debit", contentType: "ppv",
+      description: "Locked message unlock", balanceAfter: (balanceMinor - priceMinor) / 100,
+      ledgerTxId: txId, createdAt: now,
+    });
+
     tx.set(
       db.doc(`creators/${creatorId}/fans/${fanUid}`),
       {
@@ -577,6 +584,13 @@ async function unlockPost(input) {
       referralFeeMinor: referralFee,
       creatorNetMinor: creatorNet,
       createdAt: now,
+    });
+
+    // The fan's wallet history row (same shape as every other purchase)
+    tx.set(db.doc(`transactions/${txId}_debit`), {
+      userId: fanUid, creatorId, amount: -priceMinor / 100, type: "debit", contentType: "post",
+      description: "Paid post unlock", balanceAfter: (balanceMinor - priceMinor) / 100,
+      ledgerTxId: txId, createdAt: now,
     });
 
     tx.set(

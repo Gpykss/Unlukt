@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Eye, EyeOff, Loader2, Mail, Lock, LockKeyhole, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
-import { auth } from '../../config/firebase';
+import { auth, fnUrl } from '../../config/firebase';
 import { consumeNext, rememberNext, captureRef } from '../../utils/authRedirect';
 
 export default function Login() {
@@ -121,8 +121,7 @@ export default function Login() {
     }
 
     try {
-      const functionsUrl = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL || 'https://us-central1-ogfans-2d4a6.cloudfunctions.net';
-      const response = await fetch(`${functionsUrl}/sendCustomPasswordReset`, {
+      const response = await fetch(fnUrl('sendCustomPasswordReset'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'

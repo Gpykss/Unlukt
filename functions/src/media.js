@@ -76,6 +76,9 @@ async function protectPost(postId, after) {
 /** PPV message: move mediaUrl to mediaPrivate/{messageId} (the `unlock` ledger already reads bunnyPath there). */
 async function protectMessage(conversationId, messageId, data) {
   if (!data || !data.isPPV || (!data.mediaUrl && !data.content)) return "skip";
+  // sendPPV already stored everything privately and wrote only a teaser — don't overwrite it
+  // (without this check the trigger replaced the real media with null and the caption with the teaser)
+  if (data.mediaProtected) return "skip";
   const db = admin.firestore();
   const video = data.mediaType === "video" || isVideoItem({ url: data.mediaUrl });
   await db.doc(`mediaPrivate/${messageId}`).set({
@@ -141,7 +144,8 @@ async function getMedia(uid, data) {
         db.doc(`users/${uid}`).get(),
       ]);
       const s = sub.exists ? sub.data() : null;
-      const subActive = s && s.status === "active" && (!toMillis(s.expiresAt) || toMillis(s.expiresAt) > Date.now());
+      // A cancelled plan is still paid for until it runs out
+      const subActive = s && ["active", "cancelled"].includes(s.status) && (!toMillis(s.expiresAt) || toMillis(s.expiresAt) > Date.now());
       // Same rule as the app: an active subscription opens every non-free post; paid posts can also be bought
       ok = !!subActive || (type === "paid" && (unlock.exists || legacy.exists)) || me.get("isAdmin") === true;
     }

@@ -1,0 +1,6 @@
+# Python packages the backend needs (installed by Firebase when you deploy)
+firebase-functions==0.6.0      # @https_fn.on_call, triggers, schedules, secrets
+firebase-admin==7.8.0          # Firestore + Auth with admin rights
+requests==2.34.2               # HTTP calls to NowPayments, Bunny, Resend
+Pillow>=10.4,<14               # blurred previews of paid images
+agora-token-builder==1.0.0     # signs Agora video tokens

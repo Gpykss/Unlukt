@@ -12,6 +12,7 @@ import CryptoGuide from '../../components/Payment/CryptoGuide';
 import SubscribeModal from '../../components/Payment/SubscribeModal';
 import NGNPaymentModal from '../../components/Payment/NGNPaymentModal';
 import TopUpHistory from '../../components/wallet/TopUpHistory';
+import WalletActivity from '../../components/wallet/WalletActivity';
 import { COUNTRIES, getCountryByCode, formatMoney } from '../../utils/currencySupport';
 
 const MIN_TOPUP = 12;
@@ -241,6 +242,9 @@ export default function Wallet() {
             </p>
           </motion.div>
         </div>
+
+        {/* Everything that went in or out of the wallet */}
+        <WalletActivity userId={user?.uid} />
 
         {/* Top-up history with shareable receipts */}
         <TopUpHistory userId={user?.uid} />

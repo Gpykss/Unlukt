@@ -1,0 +1,152 @@
+"""Agora access rules, NowPayments signature + webhook, uploads, rate limit, scheduled jobs."""
+
+import hashlib
+import hmac
+import time
+
+import pytest
+
+from tests.fake_firestore import ms_ts
+from unlukt import agora, jobs, money, payments, uploads
+from unlukt.rate_limit import over_limit
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+# ── Agora ────────────────────────────────────────────────────────────────────
+@pytest.fixture
+def live(db):
+    db.seed("users/cre", {"username": "cre", "livestreamFree": False, "is_live": True})
+    db.seed("livestream_rooms/cre", {"settings": {"entryFree": False, "entryPrice": 4}})
+    db.seed("users/fan", {"username": "fan"})
+    db.seed("user_balances/fan", {"balance": 10})
+    return db
+
+
+def role(db, uid, **body):
+    return agora.decide_role(db, uid, {"channelName": "livestream_cre", **body})
+
+
+def status_of(fn):
+    with pytest.raises(agora.AccessError) as e:
+        fn()
+    return e.value.status, e.value.message
+
+
+def test_host_and_paid_viewer(live):
+    db = live
+    assert role(db, "cre") == agora.ROLE_PUBLISHER
+    # a client-sent creatorId can't make you the host
+    assert role(db, "fan", creatorId="fan") == agora.ROLE_SUBSCRIBER
+    assert db.data("user_balances/fan")["balance"] == 6  # bought one hour ($4)
+    role(db, "fan")                                       # still inside the hour: no new charge
+    assert db.data("user_balances/fan")["balance"] == 6
+
+
+def test_token_refresh_never_charges(live):
+    db = live
+    assert status_of(lambda: role(db, "fan", noPurchase=True)) == (402, "TICKET_EXPIRED")
+    assert db.data("user_balances/fan")["balance"] == 10
+
+
+def test_keep_watching_extends_running_ticket(live):
+    db = live
+    role(db, "fan")
+    first = db.list("livestream_tickets/")[0]
+    first_exp = db.data(first)["expiresAt"]
+    role(db, "fan", renewTicket=True)
+    assert db.data("user_balances/fan")["balance"] == 2
+    tickets = sorted(db.data(p)["expiresAt"] for p in db.list("livestream_tickets/"))
+    assert len(tickets) == 2 and (tickets[1] - first_exp).total_seconds() == 3600
+    # Pressing again later extends from the newest ticket — here the fan can't afford it ($2 < $4)
+    assert status_of(lambda: role(db, "fan", renewTicket=True))[0] == 402  # $2 left < $4: insufficient
+    assert db.data("user_balances/fan")["balance"] == 2
+
+
+def test_free_live_and_stage_guest(live):
+    db = live
+    db.seed("livestream_rooms/cre", {"settings": {"entryFree": True}, "stageGuests": [{"userId": "fan"}]})
+    assert role(db, "fan") == agora.ROLE_PUBLISHER
+    assert db.data("user_balances/fan")["balance"] == 10
+
+
+def test_private_call_rules(db):
+    db.seed("call_bookings/abc123", {"userId": "fan", "creatorId": "cre", "status": "confirmed"})
+    assert agora.decide_role(db, "fan", {"channelName": "video_abc123"}) == agora.ROLE_PUBLISHER
+    assert status_of(lambda: agora.decide_role(db, "stranger", {"channelName": "video_abc123"}))[0] == 403
+    assert status_of(lambda: agora.decide_role(db, "fan", {"channelName": "anything"}))[0] == 400
+    assert status_of(lambda: agora.decide_role(db, "fan", {"channelName": "video_abc123", "bookingId": "zzz999"}))[0] == 400
+    db.seed("call_bookings/abc123", {"userId": "fan", "creatorId": "cre", "status": "completed"})
+    assert status_of(lambda: agora.decide_role(db, "fan", {"channelName": "video_abc123"})) == (403, "This call is completed")
+
+
+def test_build_token():
+    t = agora.build_token("970CA35de60c44645bbae8a215061b33", "5CFd2fd1755d40ecb72977518be15d3b", "livestream_x", 2)
+    assert t["token"].startswith("006") and t["uid"] == 0 and t["expiresAt"] > time.time() + 3500
+
+
+# ── NowPayments ──────────────────────────────────────────────────────────────
+def sign(body_text: str, secret="ipn"):
+    return hmac.new(secret.encode(), body_text.encode(), hashlib.sha512).hexdigest()
+
+
+def test_signature_matches_javascript_json():
+    body = {"payment_status": "finished", "price_amount": 10.0, "actually_paid": 5e-05, "order_id": "CRYPTO_1"}
+    # What JavaScript's JSON.stringify(sortObject(body)) produces:
+    js_text = '{"actually_paid":0.00005,"order_id":"CRYPTO_1","payment_status":"finished","price_amount":10}'
+    assert payments.signature_ok(body, sign(js_text), "ipn")
+    assert not payments.signature_ok(body, sign(js_text, "wrong"), "ipn")
+    assert not payments.signature_ok(body, None, "ipn")
+
+
+def test_webhook_credits_once(db):
+    db.seed("crypto_payments/p1", {"reference": "CRYPTO_1", "userId": "fan", "contentType": "topup",
+                                   "status": "pending_payment", "baseAmount": 9999})
+    body = {"order_id": "CRYPTO_1", "payment_id": 555, "payment_status": "finished", "price_amount": 10.15}
+    payments.handle_ipn(db, body)
+    assert db.data("user_balances/fan")["balance"] == 10  # from the SIGNED amount minus 1.5% VAT, not baseAmount
+    assert db.data("crypto_payments/p1")["status"] == "completed"
+    payments.handle_ipn(db, body)  # NowPayments repeats itself
+    assert db.data("user_balances/fan")["balance"] == 10
+    assert payments.handle_ipn(db, {"order_id": "nope", "payment_status": "finished"}).startswith("no payment")
+    payments.handle_ipn(db, {**body, "order_id": "CRYPTO_1", "payment_status": "expired"})  # completed stays credited
+    assert db.data("user_balances/fan")["balance"] == 10
+
+
+# ── Uploads ──────────────────────────────────────────────────────────────────
+def test_upload_checks():
+    assert uploads.check_file("image/JPEG", 1000) == "jpg"
+    for mt in ["text/html", "image/svg+xml", "application/javascript", ""]:
+        with pytest.raises(uploads.UploadError) as e:
+            uploads.check_file(mt, 10)
+        assert e.value.status == 415
+    with pytest.raises(uploads.UploadError):
+        uploads.check_file("image/png", 26 * 1024 * 1024)
+    p = uploads.storage_path("u1", "my photo.html", "ppv-messages", "png")
+    assert p.startswith("private/u1/") and p.endswith("_my_photo.png")
+    assert uploads.storage_path("u1", "a.jpg", "posts", "jpg").startswith("uploads/u1/")
+
+
+# ── Rate limit ───────────────────────────────────────────────────────────────
+def test_rate_limit(db):
+    assert [over_limit(db, "k", 3, 60_000) for _ in range(4)] == [False, False, False, True]
+    assert over_limit(db, "other", 3, 60_000) is False
+
+
+# ── Scheduled no-show sweep ──────────────────────────────────────────────────
+def test_no_show_sweep(db):
+    db.seed("users/fan", {})
+    db.seed("users/cre", {"createdAt": ms_ts(now())})
+    db.seed("user_balances/fan", {"balance": 100})
+    r = money.book_call(db, "fan", {"creatorId": "cre", "callType": "video", "duration": 30,
+                                    "scheduledAt": now() + 10 * 60000, "requestId": "req-sweep-123456"})
+    assert jobs.refund_no_show_calls(db) == 0  # slot not over yet
+    ref = f"call_bookings/{r['bookingId']}"
+    db.seed(ref, {**db.data(ref), "scheduledAt": ms_ts(now() - 2 * 3600_000)})
+    db.seed("call_bookings/legacy", {"userId": "fan", "creatorId": "cre", "status": "confirmed", "price": 9,
+                                     "scheduledAt": ms_ts(now() - 2 * 3600_000)})
+    assert jobs.refund_no_show_calls(db) == 1  # the legacy one is left for support
+    assert db.data("user_balances/fan")["balance"] == 100
+    assert db.data(ref)["status"] == "refunded"

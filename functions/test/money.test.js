@@ -127,18 +127,60 @@ test("call: legacy booking (no ledger) refund uses saved price/earning", async (
   near(earn("creator"), 0);
 });
 
-test("subscription: server price, extends, counts subscriber once", async () => {
+test("subscription: server price, no double charge, renew near the end, counts subscriber once", async () => {
   reset();
   db.seed("creator_tiers/creator", { vip: { price: 25 } });
   const r = await m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "monthly", requestId: rid() });
   near(r.price, 25);
+  assert.equal(r.mode, "new");
   near(bal("fan"), 75);
   assert.equal(db.data("users/creator").subscribersCount, 1);
+  // same plan again while it is running: refused, nothing charged
+  await assert.rejects(m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "monthly", requestId: rid() }), /already on this plan/);
+  near(bal("fan"), 75);
+  near(earn("creator"), 20);
+  // two days from the end: renewing is allowed and adds a month on to the end
+  const soon = Date.now() + 2 * 864e5;
+  db.seed("subscriptions/fan_creator", { ...db.data("subscriptions/fan_creator"), expiresAt: Timestamp.fromMillis(soon) });
   const r2 = await m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "monthly", requestId: rid() });
-  assert.ok(r2.expiresAt > r.expiresAt + 29 * 864e5);
+  assert.equal(r2.mode, "renew");
+  assert.ok(Math.abs(r2.expiresAt - (soon + 30 * 864e5)) < 5000);
+  near(bal("fan"), 50);
   assert.equal(db.data("users/creator").subscribersCount, 1);
   await assert.rejects(m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "weekly", requestId: rid() }));
   await assert.rejects(m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "daily", requestId: rid() }), /duration/);
+});
+
+test("subscription: switching plan charges in full and starts today; old time is not carried over", async () => {
+  reset();
+  db.seed("creator_tiers/creator", { vip: { price: 25 } });
+  await m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "monthly", requestId: rid() });
+  near(bal("fan"), 90.01);
+  const before = Date.now();
+  const up = await m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "monthly", requestId: rid() });
+  assert.equal(up.mode, "switch");
+  near(up.price, 25);
+  near(bal("fan"), 65.01);                                    // full VIP price, no credit for the old plan
+  assert.ok(up.expiresAt >= before + 30 * 864e5 && up.expiresAt < Date.now() + 30 * 864e5 + 5000, "30 days from today, not stacked");
+  const sub = db.data("subscriptions/fan_creator");
+  assert.equal(sub.tier, "vip");
+  assert.equal(sub.status, "active");
+  assert.equal(sub.previousPlan.tier, "supporter");
+  assert.equal(db.data("users/creator").subscribersCount, 1); // still one subscriber
+  near(earn("creator"), 8 + 20);                              // both sales stay on the books (80% of 9.99 and of 25)
+  // a cancelled plan still counts as running: the same plan is refused, a different one switches
+  db.seed("subscriptions/fan_creator", { ...db.data("subscriptions/fan_creator"), status: "cancelled" });
+  db.seed("users/creator", { ...db.data("users/creator"), subscribersCount: 0 }); // what the cancel trigger does
+  await assert.rejects(m.subscribe(db, "fan", { creatorId: "creator", tier: "vip", duration: "monthly", requestId: rid() }), /already on this plan/);
+  const back = await m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "monthly", requestId: rid() });
+  assert.equal(back.mode, "switch");
+  assert.equal(db.data("subscriptions/fan_creator").status, "active");
+  assert.equal(db.data("subscriptions/fan_creator").cancelledAt, undefined);
+  assert.equal(db.data("users/creator").subscribersCount, 1);
+  // after it runs out, subscribing again is a fresh start
+  db.seed("subscriptions/fan_creator", { ...db.data("subscriptions/fan_creator"), expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
+  const again = await m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "monthly", requestId: rid() });
+  assert.equal(again.mode, "new");
 });
 
 test("subscription: creator discount applies", async () => {
@@ -292,6 +334,8 @@ test("first-month discount only for a fan's first subscription; cancelled sub ke
   db.seed("creator_discounts/creator", { first_month: { active: true, percent: 50 } });
   const r1 = await m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "monthly", requestId: rid() });
   near(r1.price, 5);
+  // once that first month has run out, the next one is full price
+  db.seed("subscriptions/fan_creator", { ...db.data("subscriptions/fan_creator"), expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
   const r2 = await m.subscribe(db, "fan", { creatorId: "creator", tier: "supporter", duration: "monthly", requestId: rid() });
   near(r2.price, 9.99);
   const P = require("../src/pricing");
@@ -304,6 +348,9 @@ test("PPV: paid to the message sender, never to a conversation's creatorId", asy
   db.seed("conversations/cv", { participants: ["fan", "creator"], creatorId: "fan" }); // forged
   db.seed("conversations/cv/messages/m1", { senderId: "creator", isPPV: true, unlockPrice: 4 });
   await ledger.unlockMessage({ fanUid: "fan", conversationId: "cv", messageId: "m1" });
+  const hist = db.list("transactions/").map((k) => db.data(k)).filter((t) => t.userId === "fan" && t.contentType === "ppv");
+  assert.equal(hist.length, 1, "the unlock shows in the fan's wallet history");
+  near(hist[0].amount, -4);
   near(bal("fan"), 96);
   near(earn("creator"), 3.2);
   near(earn("fan"), 0);

@@ -40,6 +40,26 @@ export default function Landing() {
   const [currentCreatorIndex, setCurrentCreatorIndex] = useState(0);
   const [liveCreators, setLiveCreators] = useState([]);
 
+  // 18+ gate: Login, Sign Up and Get Started only work once the box is ticked.
+  // Remembered on this device so returning visitors are not asked every time.
+  const [ageOk, setAgeOk] = useState(() => {
+    try { return localStorage.getItem('unlukt_age_ok') === '1'; } catch { return false; }
+  });
+  const [ageWarn, setAgeWarn] = useState(false);
+  const confirmAge = (checked) => {
+    setAgeOk(checked);
+    if (checked) setAgeWarn(false);
+    try { if (checked) localStorage.setItem('unlukt_age_ok', '1'); else localStorage.removeItem('unlukt_age_ok'); } catch { /* storage blocked */ }
+  };
+  const enter = (path) => {
+    if (!ageOk) {
+      setAgeWarn(true);
+      document.getElementById('age-confirm')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    navigate(path);
+  };
+
   useEffect(() => {
     const fetchLiveCreators = async () => {
       try {
@@ -185,13 +205,13 @@ export default function Landing() {
             >
               <LanguageSelector variant="navbar" />
               <button
-                onClick={() => navigate('/login')}
+                onClick={() => enter('/login')}
                 className="text-gray-700 hover:text-gray-900 font-semibold transition-colors px-2 sm:px-4 text-sm sm:text-base"
               >
                 Login
               </button>
               <button
-                onClick={() => navigate('/register')}
+                onClick={() => enter('/register')}
                 className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl font-semibold transition-all shadow-lg shadow-red-200 hover:shadow-xl text-sm sm:text-base"
               >
                 Sign Up
@@ -257,15 +277,23 @@ export default function Landing() {
                 <input
                   type="checkbox"
                   id="age-confirm"
-                  className="w-4 h-4 sm:w-5 sm:h-5 text-red-500 border-gray-300 rounded focus:ring-red-500 focus:ring-2"
+                  checked={ageOk}
+                  onChange={(e) => confirmAge(e.target.checked)}
+                  aria-describedby={ageWarn && !ageOk ? 'age-warning' : undefined}
+                  className={`w-4 h-4 sm:w-5 sm:h-5 text-red-500 rounded focus:ring-red-500 focus:ring-2 ${ageWarn && !ageOk ? 'border-red-500 ring-2 ring-red-300' : 'border-gray-300'}`}
                 />
                 <label htmlFor="age-confirm" className="text-sm sm:text-base text-gray-700 font-medium">
                   I am 18 years or older
                 </label>
               </div>
+              {ageWarn && !ageOk && (
+                <p id="age-warning" role="alert" className="text-sm font-semibold text-red-600 -mt-2">
+                  Tick the box to confirm you are 18 or older before you continue.
+                </p>
+              )}
 
               <button
-                onClick={() => navigate('/register')}
+                onClick={() => enter('/register')}
                 className="group bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white px-8 sm:px-10 py-4 sm:py-5 rounded-2xl text-base sm:text-lg font-bold transition-all shadow-2xl shadow-red-300 hover:shadow-red-400 hover:scale-105"
               >
                 <span className="flex items-center space-x-2">

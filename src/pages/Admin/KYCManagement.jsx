@@ -64,9 +64,15 @@ export default function KYCManagement() {
       setActionLoading(true);
       const userRef = doc(db, 'users', userId);
       
+      // Approval is what makes the account a creator (creators can no longer switch it on themselves)
+      const app = applications.find((x) => x.id === userId);
+      const keepRole = app?.role && !['user', 'fan', 'creator'].includes(app.role); // admin / ambassador stay as they are
       await updateDoc(userRef, {
         kycStatus: 'approved',
         isCreator: true,
+        ...(keepRole ? {} : { role: 'creator' }),
+        subscriptionPrice: app?.subscriptionPrice || 9.99,
+        creatorOnboardedAt: app?.creatorOnboardedAt || new Date(),
         kycApprovedAt: new Date(),
         updatedAt: new Date()
       });

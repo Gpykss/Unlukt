@@ -2,7 +2,7 @@
 
 import { doc, getDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../config/firebase';
+import { db, functions, fnName } from '../config/firebase';
 import logger from '../utils/logger';
 
 export const sendPPVMessage = async (conversationId, senderId, messageData) => {
@@ -11,7 +11,7 @@ export const sendPPVMessage = async (conversationId, senderId, messageData) => {
     // Sent through the server: the media and full text are stored privately from the start,
     // the chat only shows a teaser + blurred preview until the fan pays.
     const unlockPrice = Math.max(1, Number(price) || 5);
-    const res = await httpsCallable(functions, 'sendPPV', { timeout: 60000 })({
+    const res = await httpsCallable(functions, fnName('sendPPV'), { timeout: 60000 })({
       conversationId, content: content || '', price: unlockPrice, mediaUrl: mediaUrl || null, mediaType: mediaType || null,
     });
     logger.success('PPV message sent:', res.data.messageId);
@@ -38,7 +38,7 @@ export const hasUnlockedMessage = async (conversationId, messageId, userId) => {
 
 export const unlockPPVMessage = async (conversationId, messageId, userId) => {
   try {
-    const unlockFn = httpsCallable(functions, 'unlock');
+    const unlockFn = httpsCallable(functions, fnName('unlock'));
     const response = await unlockFn({ conversationId, messageId });
     logger.success('PPV message unlocked via secure ledger:', messageId);
     return {

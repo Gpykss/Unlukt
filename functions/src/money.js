@@ -432,6 +432,10 @@ async function releaseCall(db, uid, d) {
 }
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
+// How close to the end a running plan may be renewed: 3 days, or half the plan for short ones
+// (a daily pass can be renewed in its last 12 hours).
+const renewWindowMs = (duration) => Math.min(3, P.SUB_DAYS[duration] / 2) * 24 * 3600 * 1000;
+
 async function subscribe(db, uid, d) {
   const early = await prior(db, `sub_${uid}_${cleanId(d.requestId)}`);
   if (early) return early;
@@ -467,12 +471,26 @@ async function subscribe(db, uid, d) {
   return once(db, txId, async (tx) => {
     const subSnap = await tx.get(subRef);
     const grossMinor = toMinor(price);
-    const prep = await prepareSale(tx, db, { fanUid: uid, creatorId, grossMinor });
     const existing = subSnap.exists ? subSnap.data() : null;
     const curExp = existing ? P.toMillis(existing.expiresAt) : null;
-    const base = curExp && curExp > Date.now() && ["active", "cancelled"].includes(existing.status) ? curExp : Date.now();
+    const now = Date.now();
+    // Still paid for (a cancelled plan keeps its access until the paid time runs out)
+    const live = !!(curExp && curExp > now && ["active", "cancelled"].includes(existing.status));
+    const samePlan = live && (existing.tier || "supporter") === tier && (existing.duration || "monthly") === duration;
+    // Subscription rules:
+    //  - same plan again while it is running  → refused, so nobody pays twice for the same time.
+    //    Only in the last days (RENEW_WINDOW) can it be renewed, and that adds on to the end.
+    //  - a different plan (upgrade or change)  → full price, starts today; time left on the old
+    //    plan is not refunded or carried over.
+    if (samePlan && curExp - now > renewWindowMs(duration)) {
+      const until = new Date(curExp).toISOString().slice(0, 10);
+      fail("failed-precondition", `You are already on this plan until ${until}. You were not charged. You can renew when it is about to end, or switch to a different plan.`);
+    }
+    const prep = await prepareSale(tx, db, { fanUid: uid, creatorId, grossMinor });
+    const mode = !live ? "new" : samePlan ? "renew" : "switch";
+    const base = mode === "renew" ? curExp : now;
     const expiresMs = base + days * 24 * 3600 * 1000;
-    const result = { price, expiresAt: expiresMs, duration, tier };
+    const result = { price, expiresAt: expiresMs, duration, tier, mode };
     const s = writeSale(tx, db, prep, {
       txId, fanUid: uid, creatorId, grossMinor, type: "subscription",
       description: `${tier.toUpperCase()} subscription to ${creatorName} (${label})`, meta: { tier, duration }, result,
@@ -482,7 +500,10 @@ async function subscribe(db, uid, d) {
       creatorEarning: s.creatorEarning, platformFee: s.platformFee, ambassadorCommission: s.ambassadorCommission,
       ambassadorId: s.ambassadorId, expiresAt: admin.firestore.Timestamp.fromMillis(expiresMs),
       ledgerTxId: txId, updatedAt: FV.serverTimestamp(),
+      startedAt: mode === "renew" ? (existing.startedAt || existing.updatedAt || FV.serverTimestamp()) : FV.serverTimestamp(),
+      cancelledAt: FV.delete(), reminderSent: FV.delete(),
     };
+    if (mode === "switch") subData.previousPlan = { tier: existing.tier || "supporter", duration: existing.duration || "monthly", expiresAt: existing.expiresAt || null };
     if (!existing) subData.createdAt = FV.serverTimestamp();
     tx.set(subRef, subData, { merge: true });
     if (!existing || existing.status !== "active") { // cancel decremented the count; renewing adds it back
@@ -660,7 +681,7 @@ async function liveDecline(db, uid, d) {
 }
 
 /** Live entry ticket (1 hour) for a paid live. Used by getAgoraToken. */
-async function buyLiveTicket(db, uid, creatorId) {
+async function buyLiveTicket(db, uid, creatorId, { extendFromMs = null } = {}) {
   const creatorSnap = await db.doc(`users/${creatorId}`).get();
   if (!creatorSnap.exists) fail("not-found", "Creator profile not found");
   const roomSnap = await db.doc(`livestream_rooms/${creatorId}`).get();
@@ -668,7 +689,10 @@ async function buyLiveTicket(db, uid, creatorId) {
   // Price shown in the live room (room settings) wins over the profile field
   const price = roomSnap.exists && roomSnap.get("settings") ? st.entryPrice : Number(creatorSnap.get("livestreamPrice") || st.entryPrice || 10);
   const hour = Math.floor(Date.now() / 3600000);
-  const txId = `ticket_${uid}_${creatorId}_${hour}`;
+  // A renewal adds an hour on top of the ticket that's still running, so nobody loses minutes.
+  // Its key is tied to that ticket, so a double tap or a retry only charges once.
+  const startMs = extendFromMs && extendFromMs > Date.now() ? extendFromMs : Date.now();
+  const txId = extendFromMs ? `ticket_${uid}_${creatorId}_x${extendFromMs}` : `ticket_${uid}_${creatorId}_${hour}`;
   return once(db, txId, async (tx) => {
     const grossMinor = toMinor(price);
     const prep = await prepareSale(tx, db, { fanUid: uid, creatorId, grossMinor });
@@ -680,7 +704,7 @@ async function buyLiveTicket(db, uid, creatorId) {
     });
     tx.set(ticketRef, {
       userId: uid, creatorId, price, ledgerTxId: txId, createdAt: FV.serverTimestamp(),
-      expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 3600 * 1000),
+      expiresAt: admin.firestore.Timestamp.fromMillis(startMs + 3600 * 1000),
     });
     return result;
   });

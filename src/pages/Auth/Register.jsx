@@ -287,7 +287,7 @@ export default function Register() {
     }
 
     if (!formData.agreeToTerms) {
-      setError('Please agree to the Terms of Service and Privacy Policy');
+      setError('Please confirm you are 18 or older and agree to the Terms of Service and Privacy Policy');
       setIsLoading(false);
       return;
     }
@@ -337,6 +337,10 @@ export default function Register() {
 
   const handleTwitterSignup = async () => {
     setError('');
+    if (!formData.agreeToTerms) {
+      setError('Tick the box first to confirm you are 18 or older and agree to the Terms.');
+      return;
+    }
     setIsLoading(true);
 
     try {
@@ -363,6 +367,10 @@ export default function Register() {
 
   const handleGoogleSignup = async () => {
     setError('');
+    if (!formData.agreeToTerms) {
+      setError('Tick the box first to confirm you are 18 or older and agree to the Terms.');
+      return;
+    }
     setIsLoading(true);
 
     try {
@@ -585,7 +593,7 @@ export default function Register() {
                   disabled={isLoading}
                 />
                 <label htmlFor="terms" className="text-xs text-gray-600">
-                  I agree to the{' '}
+                  I am 18 or older and I agree to the{' '}
                   <button type="button" className="text-red-500 hover:text-red-600 font-medium">
                     Terms of Service
                   </button>{' '}

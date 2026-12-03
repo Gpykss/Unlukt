@@ -52,6 +52,18 @@ const makeDb = () => {
 export const db = makeDb();
 export const storage = getStorage(app);
 export const functions = getFunctions(app, 'us-central1');
+
+// ── Which backend answers: Node (default) or the new Python functions ──────────
+// While both backends run side by side, the Python ones are deployed as py_<name>.
+// Build or run the app with VITE_BACKEND=python to send every backend call to them.
+// After the cutover (Python takes the real names) remove VITE_BACKEND again.
+export const BACKEND_PREFIX = import.meta.env.VITE_BACKEND === 'python' ? 'py_' : '';
+/** Cloud Function name to call: fnName('spend') → 'spend' or 'py_spend'. */
+export const fnName = (name) => BACKEND_PREFIX + name;
+export const FUNCTIONS_BASE_URL = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL
+  || 'https://us-central1-ogfans-2d4a6.cloudfunctions.net';
+/** Full URL of an HTTP function: fnUrl('getAgoraToken'). */
+export const fnUrl = (name) => `${FUNCTIONS_BASE_URL}/${fnName(name)}`;
 // Remove or comment out analytics export
 // export const analytics = getAnalytics(app);
 

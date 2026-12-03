@@ -84,7 +84,8 @@ export const subscribeToCreator = async (
   const tier = selectedTier || 'supporter';
 
   // Server sets the real price from the creator's settings, charges the wallet, splits the money,
-  // and creates/extends the subscription — all at once. If the price changed it refuses.
+  // and creates the subscription — all at once. If the price changed it refuses. It also refuses
+  // the same plan while it is still running (no paying twice); a different plan starts today.
   const res = await pay('subscription', { creatorId, tier, duration, expectedPrice: shownPrice });
   const price = res.price;
   const expiresAt = new Date(res.expiresAt);
@@ -96,7 +97,8 @@ export const subscribeToCreator = async (
     console.warn('⚠️ Automated subscriber welcome message error:', autoMsgErr);
   }
 
-  return { success: true, price, expiresAt, duration };
+  // mode: 'new' | 'renew' (added on to the end) | 'switch' (new plan from today)
+  return { success: true, price, expiresAt, duration, mode: res.mode || 'new' };
 };
 
 export const hasActiveSubscription = async (userId, creatorId) => {

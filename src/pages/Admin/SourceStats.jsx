@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { httpsCallable } from 'firebase/functions';
 import { Loader2, Link2, RefreshCw } from 'lucide-react';
-import { functions } from '../../config/firebase';
+import { functions, fnName } from '../../config/firebase';
 
 const pct = (part, whole) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : '—');
 
@@ -19,7 +19,7 @@ export default function SourceStats({ sinceDays = null, rangeLabel = 'All time' 
     setLoading(true);
     setError('');
     try {
-      const res = await httpsCallable(functions, 'sourceStats', { timeout: 60000 })({ sinceDays });
+      const res = await httpsCallable(functions, fnName('sourceStats'), { timeout: 60000 })({ sinceDays });
       setData(res.data);
     } catch (e) {
       console.error('sourceStats failed', e);

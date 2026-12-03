@@ -1,4 +1,4 @@
-import { auth } from "../config/firebase";
+import { auth, BACKEND_PREFIX, fnUrl } from "../config/firebase";
 
 /**
  * Upload media securely:
@@ -12,7 +12,8 @@ export async function uploadToBunny(file, { folder = "uploads", contentType = "m
 
   const token = await user.getIdToken();
 
-  const endpoint = import.meta.env.VITE_UPLOAD_ENDPOINT;
+  // Python backend under test → its own upload function; otherwise the configured endpoint
+  const endpoint = BACKEND_PREFIX ? fnUrl("uploadToBunny") : import.meta.env.VITE_UPLOAD_ENDPOINT;
   if (!endpoint) throw new Error("Missing VITE_UPLOAD_ENDPOINT in .env");
 
   const form = new FormData();

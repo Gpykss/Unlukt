@@ -6,7 +6,7 @@
 // timeout or dropped connection can be retried safely — the server charges at most once.
 
 import { httpsCallable } from 'firebase/functions';
-import { functions } from '../config/firebase';
+import { functions, fnName } from '../config/firebase';
 
 const newRequestId = () => {
   try { if (crypto?.randomUUID) return crypto.randomUUID(); } catch { /* old browsers */ }
@@ -27,7 +27,7 @@ const friendly = (e) => {
 };
 
 async function call(name, data, { timeout = 25000, retries = 2 } = {}) {
-  const fn = httpsCallable(functions, name, { timeout });
+  const fn = httpsCallable(functions, fnName(name), { timeout });
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {

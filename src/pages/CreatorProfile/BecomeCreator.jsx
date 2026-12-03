@@ -3,7 +3,7 @@
 // - 15-second Day 0: username, avatar, category. Creator enters dashboard immediately.
 // - KYC is progressive: only required for payouts ($50+), never blocking Day 0 content creation.
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Crown, Check, ArrowRight, Loader2, Shield,
@@ -32,8 +32,13 @@ export default function BecomeCreator() {
   const isAlreadyCreator = profile?.isCreator === true;
   const kycStatus = profile?.kycStatus || 'none';
 
-  // Mode: 'quick_start' (Day 0 15s entry) vs 'kyc_verify' (for payouts)
+  // New creators do two steps in order: 'day0' = creator profile, then 'kyc' = identity check.
+  // Identity verification is required first: the studio opens only after an admin approves it.
   const [activeTab, setActiveTab] = useState(isAlreadyCreator ? 'kyc' : 'day0');
+  useEffect(() => {
+    // Someone who already applied goes straight to their application status
+    if (!isAlreadyCreator && ['pending', 'approved'].includes(kycStatus)) setActiveTab('kyc');
+  }, [isAlreadyCreator, kycStatus]);
 
   // Day 0 Quick Start Form
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -85,19 +90,25 @@ export default function BecomeCreator() {
     }
 
     setQuickError('');
+
+    // New creator: details are saved together with the identity check in step 2
+    if (!isAlreadyCreator) {
+      setActiveTab('kyc');
+      window.scrollTo?.({ top: 0 });
+      document.querySelector('.app')?.scrollTo?.({ top: 0 });
+      return;
+    }
+
     setIsActivating(true);
 
     try {
+      // Existing creator editing their details
       await updateUserProfile(currentUser.uid, {
-        isCreator: true,
-        role: 'creator',
         displayName: displayName.trim(),
         username: username.trim().toLowerCase().replace('@', ''),
         creatorCategory: category,
         bio: bio.trim(),
         isAdultConfirmed: true,
-        subscriptionPrice: profile?.subscriptionPrice || 9.99,
-        creatorOnboardedAt: new Date(),
       });
 
       await fetchUserProfile(currentUser.uid);
@@ -154,6 +165,16 @@ export default function BecomeCreator() {
 
     try {
       setIsSubmittingKYC(true);
+      if (!isAlreadyCreator) {
+        // Step 1 details. This does NOT make the account a creator: an admin does that on approval.
+        await updateUserProfile(currentUser.uid, {
+          displayName: displayName.trim(),
+          username: username.trim().toLowerCase().replace('@', ''),
+          creatorCategory: category,
+          bio: bio.trim(),
+          isAdultConfirmed: true,
+        });
+      }
       await submitKYCApplication(currentUser.uid, {
         ...kycForm,
         idFrontUrl: idFront.url,
@@ -184,7 +205,7 @@ export default function BecomeCreator() {
           <p className="text-sm text-gray-500 mt-1 max-w-md mx-auto">
             {isAlreadyCreator
               ? 'Manage your creator profile and complete identity verification for withdrawals'
-              : 'Launch your creator studio in 15 seconds and start monetizing immediately'}
+              : 'Two steps: your creator profile, then an identity check. Your studio opens as soon as we approve it.'}
           </p>
 
           {/* Switch tabs if already creator */}
@@ -227,10 +248,10 @@ export default function BecomeCreator() {
               </div>
               <div>
                 <h2 className="text-lg font-bold text-gray-900">
-                  {isAlreadyCreator ? 'Edit Creator Settings' : '15-Second Quick Setup'}
+                  {isAlreadyCreator ? 'Edit Creator Settings' : 'Step 1 of 2: Your creator profile'}
                 </h2>
                 <p className="text-xs text-gray-500">
-                  No paperwork needed to start posting and building your audience
+                  {isAlreadyCreator ? 'Update how you appear to fans' : 'Next you will verify your identity. Every creator does this before posting.'}
                 </p>
               </div>
             </div>
@@ -365,12 +386,12 @@ export default function BecomeCreator() {
                   {isActivating ? (
                     <>
                       <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>Setting up studio...</span>
+                      <span>Saving...</span>
                     </>
                   ) : (
                     <>
                       <Sparkles className="w-5 h-5" />
-                      <span>{isAlreadyCreator ? 'Save Changes' : 'Start Creating (Instant Access)'}</span>
+                      <span>{isAlreadyCreator ? 'Save Changes' : 'Continue to identity check'}</span>
                       <ArrowRight className="w-4 h-4 ml-1" />
                     </>
                   )}
@@ -378,17 +399,19 @@ export default function BecomeCreator() {
               </div>
             </form>
 
-            {/* Progressive Notice */}
-            <div className="mt-6 pt-5 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-              <span>🔒 Identity & payout KYC needed only when withdrawing earnings</span>
-              <button
-                type="button"
-                onClick={() => setActiveTab('kyc')}
-                className="text-rose-600 font-semibold hover:underline"
-              >
-                Verify KYC Now →
-              </button>
-            </div>
+            {/* Existing creators who have not verified yet */}
+            {isAlreadyCreator && !['pending', 'approved'].includes(kycStatus) && (
+              <div className="mt-6 pt-5 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
+                <span>🔒 Identity verification is required for every creator</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kyc')}
+                  className="text-rose-600 font-semibold hover:underline"
+                >
+                  Verify now →
+                </button>
+              </div>
+            )}
           </motion.div>
         )}
 
@@ -404,15 +427,17 @@ export default function BecomeCreator() {
                 <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4">
                   <Shield className="w-8 h-8" />
                 </div>
-                <h3 className="text-xl font-bold text-gray-900">KYC Verification Under Review</h3>
+                <h3 className="text-xl font-bold text-gray-900">Application under review</h3>
                 <p className="text-sm text-gray-500 mt-2 max-w-sm mx-auto">
-                  Your identity documents have been submitted and are under review. You can continue creating and earning while we verify.
+                  {isAlreadyCreator
+                    ? 'Your identity documents have been submitted and are under review. We will email you when it is done.'
+                    : 'Your identity documents are with our team. Your creator studio opens as soon as you are approved, and we will email you.'}
                 </p>
                 <button
-                  onClick={() => navigate('/dashboard')}
+                  onClick={() => navigate(isAlreadyCreator ? '/dashboard' : '/feed')}
                   className="mt-6 px-6 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white text-sm font-bold transition"
                 >
-                  Go to Dashboard
+                  {isAlreadyCreator ? 'Go to Dashboard' : 'Back to feed'}
                 </button>
               </div>
             ) : kycStatus === 'approved' ? (
@@ -435,10 +460,17 @@ export default function BecomeCreator() {
               <>
                 <div className="flex items-center justify-between mb-6 pb-4 border-b border-gray-100">
                   <div>
-                    <h2 className="text-lg font-bold text-gray-900">Identity Verification (KYC)</h2>
+                    <h2 className="text-lg font-bold text-gray-900">
+                      {isAlreadyCreator ? 'Identity Verification (KYC)' : 'Step 2 of 2: Identity check'}
+                    </h2>
                     <p className="text-xs text-gray-500">
-                      Required for payouts over $50 to prevent fraud and protect creator earnings
+                      Required for every creator before posting or earning. Seen only by our review team, never shown publicly.
                     </p>
+                    {kycStatus === 'rejected' && (
+                      <p className="text-xs text-red-600 mt-1">
+                        Your last application was not approved{profile?.kycRejectionReason ? `: ${profile.kycRejectionReason}` : '.'} You can apply again below.
+                      </p>
+                    )}
                   </div>
                   <button
                     onClick={() => setActiveTab('day0')}
@@ -636,7 +668,7 @@ export default function BecomeCreator() {
                           <span>Submitting documents...</span>
                         </>
                       ) : (
-                        <span>Submit for Verification</span>
+                        <span>{isAlreadyCreator ? 'Submit for Verification' : 'Submit application'}</span>
                       )}
                     </button>
                   </div>

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { httpsCallable } from 'firebase/functions';
 import { useNavigate } from 'react-router-dom';
-import { functions } from '../../config/firebase';
+import { functions, fnName } from '../../config/firebase';
 import { useAuth } from '../../hooks/useAuth';
 import { getWalletBalance } from '../../services/walletService';
 import { authUrl, herePath } from '../../utils/authRedirect';
@@ -69,7 +69,7 @@ export default function PostUnlockSheet({
     setLoading(true);
 
     try {
-      const unlockCallable = httpsCallable(functions, 'unlock');
+      const unlockCallable = httpsCallable(functions, fnName('unlock'));
       const response = await unlockCallable({ postId: post.id });
 
       if (response?.data?.success || response?.data?.alreadyUnlocked) {

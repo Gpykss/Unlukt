@@ -19,6 +19,7 @@ import { shareLink, liveUrl, getScheduledLive, formatLiveTime, timeUntil } from 
 import {
   joinChannel, leaveChannel, toggleMicrophone, toggleCamera,
   getClient, changeClientRole, cleanup, getLocalVideoTrack,
+  fetchAgoraToken,
 } from '../../services/agoraService';
 import { useAuth } from '../../hooks/useAuth';
 import logger from '../../utils/logger';
@@ -26,7 +27,7 @@ import {
   doc, onSnapshot, collection, addDoc, query, orderBy, limit,
   setDoc, deleteDoc, updateDoc, serverTimestamp, where, Timestamp,
 } from 'firebase/firestore';
-import { db } from '../../config/firebase';
+import { db, fnUrl } from '../../config/firebase';
 import { getWalletBalance } from '../../services/walletService';
 import { VideoSlot } from '../../components/Call/CallBanners';
 import LiveSetup, { normalizeLiveSettings } from '../../components/Live/LiveSetup';
@@ -63,6 +64,7 @@ export default function LivestreamRoom() {
   const [micMuted, setMicMuted] = useState(false);
   const [videoOff, setVideoOff] = useState(false);
   const [ticketRemaining, setTicketRemaining] = useState(3600);
+  const [renewing, setRenewing] = useState(false);
   const [rosesBalance, setRosesBalance] = useState(0);
 
   // Data
@@ -254,6 +256,17 @@ export default function LivestreamRoom() {
       });
       client.on('user-unpublished', (user) => upsertRemote(user));
       client.on('user-left', (user) => setRemoteUsers((prev) => prev.filter((u) => u.uid !== user.uid)));
+      // Agora passes last 1 hour. Swap in a fresh one before it runs out, or everyone in a long
+      // live gets dropped at the 1-hour mark. Never charges: a viewer whose paid ticket has ended
+      // is handled by the ticket countdown below.
+      client.on('token-privilege-will-expire', async () => {
+        try {
+          const { token } = await fetchAgoraToken(channelName, null, creatorId, true, { noPurchase: true });
+          await client.renewToken(token);
+        } catch (e) {
+          if (!/TICKET_EXPIRED/.test(e?.message || '')) logger.error('Live token renew failed', e);
+        }
+      });
 
       // Viewers join as audience: no mic, no camera
       const res = await joinChannel(channelName, null, currentUser.uid, isCreator, null,
@@ -451,10 +464,25 @@ export default function LivestreamRoom() {
     setShareNote('');
   };
 
+  // "Keep watching": buy the next hour while the current ticket is still running (no drop-out)
+  const keepWatching = async () => {
+    if (renewing) return;
+    setRenewing(true);
+    try {
+      await fetchAgoraToken(`livestream_${creatorId}`, null, creatorId, true, { renewTicket: true });
+      fetchBalance();
+      flash('Ticket extended by 1 hour ✓');
+    } catch (e) {
+      flash(/INSUFFICIENT/i.test(e?.message || '') ? 'Not enough balance — top up to keep watching' : (e?.message || 'Could not extend'));
+    } finally {
+      setRenewing(false);
+    }
+  };
+
   const handleRenewTicket = async () => {
     try {
       const idToken = await currentUser.getIdToken(true);
-      const res = await fetch(import.meta.env.VITE_FIREBASE_FUNCTIONS_URL + '/getAgoraToken', {
+      const res = await fetch(fnUrl('getAgoraToken'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
         body: JSON.stringify({ channelName: `livestream_${creatorId}`, creatorId, isLivestream: true }),
@@ -648,6 +676,19 @@ export default function LivestreamRoom() {
             </span>
           )}
         </div>
+
+        {/* Ticket about to run out: offer the next hour BEFORE the viewer gets cut off */}
+        {!isCreator && !isFreeLive && ticketRemaining > 0 && ticketRemaining <= 300 && (
+          <div className="absolute top-14 inset-x-3 z-30 flex items-center gap-2 bg-black/80 backdrop-blur border border-rose-500/40 rounded-2xl px-3 py-2 pointer-events-auto">
+            <p className="flex-1 text-white text-xs font-semibold">
+              Your ticket ends in {formatCountdown(ticketRemaining)}
+            </p>
+            <button onClick={keepWatching} disabled={renewing}
+              className="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap">
+              {renewing ? 'Extending…' : `Keep watching (${settings.entryPrice} 🌹)`}
+            </button>
+          </div>
+        )}
 
         <AnimatePresence>
           {notice && (

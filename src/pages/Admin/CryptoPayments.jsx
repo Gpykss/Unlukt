@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { collection, getDocs } from 'firebase/firestore';
-import { db, functions } from '../../config/firebase';
+import { db, functions, fnName } from '../../config/firebase';
 import { httpsCallable } from 'firebase/functions';
 
 export default function CryptoPayments() {
@@ -124,7 +124,7 @@ export default function CryptoPayments() {
     setVerifying(true);
     try {
       // Server: status check + credit in one step (a double click can't credit twice)
-      await httpsCallable(functions, 'adminTopup')({ kind: 'crypto', paymentId: payment.id, approve: approved, note: notes });
+      await httpsCallable(functions, fnName('adminTopup'))({ kind: 'crypto', paymentId: payment.id, approve: approved, note: notes });
 
       alert(`Payment ${approved ? 'approved' : 'rejected'} successfully!`);
       setSelectedPayment(null);

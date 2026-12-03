@@ -1,6 +1,6 @@
 // src/services/crypto.service.js - SECURE VERSION
 
-import { db, auth } from '../config/firebase';
+import { db, auth, fnUrl } from '../config/firebase';
 import { doc, getDoc } from 'firebase/firestore';
 
 class CryptoService {
@@ -18,7 +18,7 @@ class CryptoService {
 
       // ✅ SECURE: Call YOUR backend function
       const response = await fetch(
-        'https://us-central1-ogfans-2d4a6.cloudfunctions.net/createPayment',
+        fnUrl('createPayment'),
         {
           method: 'POST',
           headers: {

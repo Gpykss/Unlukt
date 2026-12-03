@@ -1,9 +1,9 @@
 // src/services/agoraService.js
 import AgoraRTC from 'agora-rtc-sdk-ng';
-import { auth } from '../config/firebase';
+import { auth, fnUrl } from '../config/firebase';
 import logger from '../utils/logger';
 
-const AGORA_TOKEN_URL = import.meta.env.VITE_FIREBASE_FUNCTIONS_URL + '/getAgoraToken';
+const AGORA_TOKEN_URL = fnUrl('getAgoraToken');
 
 let client = null;
 let clientMode = null;
@@ -48,7 +48,7 @@ const getAuthUser = () => {
   });
 };
 
-export const fetchAgoraToken = async (channelName, bookingId, creatorId = null, isLivestream = false) => {
+export const fetchAgoraToken = async (channelName, bookingId, creatorId = null, isLivestream = false, extra = {}) => {
   const user = await getAuthUser();
   const idToken = await user.getIdToken(true);
 
@@ -56,6 +56,7 @@ export const fetchAgoraToken = async (channelName, bookingId, creatorId = null, 
   if (bookingId) bodyPayload.bookingId = bookingId;
   if (creatorId) bodyPayload.creatorId = creatorId;
   if (isLivestream) bodyPayload.isLivestream = isLivestream;
+  Object.assign(bodyPayload, extra); // e.g. { renewTicket: true } or { noPurchase: true }
 
   // 20s timeout + one retry: on a dropped/slow connection the user sees an error with "Try again"
   // instead of an endless spinner (a repeat request is safe — tickets are charged once per hour)
