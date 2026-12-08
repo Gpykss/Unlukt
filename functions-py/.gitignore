@@ -4,3 +4,4 @@ __pycache__/
 *.local
 service-account*.json
 .env
+moved_media_log.json

@@ -10,7 +10,9 @@
         ".pytest_cache",
         "tests",
         "*.local",
-        "service-account*.json"
+        "service-account*.json",
+        "scripts",
+        "moved_media_log.json"
       ]
     }
   ],
