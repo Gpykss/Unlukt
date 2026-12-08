@@ -17,7 +17,8 @@ import {
   increment,
   arrayUnion,
   arrayRemove,
-  onSnapshot
+  onSnapshot,
+  runTransaction
 } from 'firebase/firestore';
 
 import { db, functions, fnName } from '../config/firebase';
@@ -330,16 +331,21 @@ export const deletePost = async (postId) => {
 export const likePost = async (postId, userId, postOwnerId, userProfile) => {
   try {
     const postRef = doc(db, 'posts', postId);
-    const postSnap = await getDoc(postRef);
-    if (!postSnap.exists()) throw new Error('Post not found');
-
-    const postData = postSnap.data();
-
-    await updateDoc(postRef, {
-      likes: increment(1),
-      likedBy: arrayUnion(userId),
-      updatedAt: serverTimestamp()
+    // Transaction: read "did I already like it?" and add the like in one step,
+    // so a fast double tap can't count the same person twice.
+    const postData = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(postRef);
+      if (!snap.exists()) throw new Error('Post not found');
+      const data = snap.data();
+      if ((data.likedBy || []).includes(userId)) return null; // already liked → change nothing
+      tx.update(postRef, {
+        likes: increment(1),
+        likedBy: arrayUnion(userId),
+        updatedAt: serverTimestamp()
+      });
+      return data;
     });
+    if (!postData) return false; // was already liked: no second like, no second notification
 
     if (userId !== postData.userId) {
       try {
@@ -354,6 +360,7 @@ export const likePost = async (postId, userId, postOwnerId, userProfile) => {
         console.error('⚠️ Like notification failed:', notifError);
       }
     }
+    return true;
   } catch (error) {
     console.error('❌ Error liking post:', error);
     throw error;
@@ -366,11 +373,15 @@ export const likePost = async (postId, userId, postOwnerId, userProfile) => {
 export const unlikePost = async (postId, userId) => {
   try {
     const postRef = doc(db, 'posts', postId);
-
-    await updateDoc(postRef, {
-      likes: increment(-1),
-      likedBy: arrayRemove(userId),
-      updatedAt: serverTimestamp()
+    // Same idea: only take a like away if this person actually liked it
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(postRef);
+      if (!snap.exists() || !(snap.data().likedBy || []).includes(userId)) return;
+      tx.update(postRef, {
+        likes: increment(-1),
+        likedBy: arrayRemove(userId),
+        updatedAt: serverTimestamp()
+      });
     });
   } catch (error) {
     console.error('❌ Error unliking post:', error);

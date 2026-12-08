@@ -97,7 +97,14 @@ export default function LivestreamRoom() {
     if (!currentUser) return;
     try { setRosesBalance(await getWalletBalance(currentUser.uid)); } catch { /* ignore */ }
   };
-  useEffect(() => { fetchBalance(); }, [currentUser?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Live balance: updates on its own when money changes on the server
+  // (e.g. the creator declines your paid question and you're refunded) — no refresh needed.
+  useEffect(() => {
+    if (!currentUser?.uid) return undefined;
+    return onSnapshot(doc(db, 'user_balances', currentUser.uid),
+      (snap) => setRosesBalance(snap.exists() ? Number(snap.data().balance || 0) : 0),
+      () => fetchBalance()); // if listening fails, fall back to a one-time read
+  }, [currentUser?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!currentUser) return;

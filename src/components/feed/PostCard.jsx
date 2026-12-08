@@ -270,12 +270,12 @@ export default function PostCard({
       if (isLiked) {
         await unlikePost(post.id, currentUser.uid);
         setIsLiked(false);
-        setLikesCount(prev => Math.max(0, prev - 1));
       } else {
         await likePost(post.id, currentUser.uid, post.userId, profile);
         setIsLiked(true);
-        setLikesCount(prev => prev + 1);
       }
+      // No setLikesCount here: the live listener above (subscribeToPost) already shows the
+      // new count from the database. Adding 1 here as well is what made it show 2.
     } catch (error) { console.error('Error toggling like:', error); }
   };
 

@@ -137,7 +137,7 @@ export default function Admin() {
         getDocs(query(collection(db, 'ngn_payments'), where('status', '==', 'pending'))),
         getDocs(collection(db, 'subscriptions')),
         getDocs(collection(db, 'subscription_transactions')),
-        getDocs(query(collection(db, 'payouts'), where('status', '==', 'pending'))),
+        getDocs(query(collection(db, 'payouts'), where('status', 'in', ['pending', 'requested']))), // the backend saves new payouts as 'requested'
         getDocs(query(collection(db, 'payout_requests'), where('status', '==', 'pending'))),
         getDocs(collection(db, 'tips')),
         getDocs(collection(db, 'ppv_unlocks')),
