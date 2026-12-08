@@ -219,3 +219,21 @@ def test_subscriber_counts(db):
     db.seed("subscriptions/a_c2", {"creatorId": "c2", "status": "active"})
     assert stats.subscriber_counts(db, ["c1", "c3"]) == {"c1": 2, "c3": 0}
     assert stats.subscriber_counts(db) == {"c1": 2, "c2": 1}
+
+
+# ── Call reminders ("your call starts in 2 minutes") ─────────────────────────
+def test_call_reminders_sent_once_and_only_when_due(db):
+    base = {"userIds": ["fan", "cre"], "type": "call_reminder", "message": "starts in 2 minutes", "bookingId": "b1",
+            "sent": False}
+    db.seed("scheduled_notifications/due", {**base, "sendAt": ms_ts(now() - 30_000)})
+    db.seed("scheduled_notifications/later", {**base, "sendAt": ms_ts(now() + 10 * 60_000)})
+    db.seed("scheduled_notifications/stale", {**base, "sendAt": ms_ts(now() - 3 * 3600_000)})
+
+    assert jobs.send_call_reminders(db) == 1
+    sent = [db.data(p) for p in db.list("notifications/") if db.data(p).get("bookingId") == "b1"]
+    assert sorted(n["userId"] for n in sent) == ["cre", "fan"]
+    assert db.data("scheduled_notifications/due")["sent"] is True
+    assert db.data("scheduled_notifications/later")["sent"] is False  # not yet
+    assert db.data("scheduled_notifications/stale")["sent"] is False  # too old, skipped
+
+    assert jobs.send_call_reminders(db) == 0  # next minute: nothing sent twice

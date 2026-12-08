@@ -572,6 +572,11 @@ def refundNoShowCalls(event: scheduler_fn.ScheduledEvent) -> None:
     jobs.refund_no_show_calls(db())
 
 
+@scheduler_fn.on_schedule(schedule="every 1 minutes", memory=options.MemoryOption.MB_256)
+def sendCallReminders(event: scheduler_fn.ScheduledEvent) -> None:
+    jobs.send_call_reminders(db())
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Side-by-side testing
 # ═════════════════════════════════════════════════════════════════════════════
