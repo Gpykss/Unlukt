@@ -43,10 +43,19 @@ def check_file(mime_type: str, size: int) -> str:
 
 
 def storage_path(uid: str, filename: str, folder: str, ext: str) -> str:
-    """private/<uid>/<time>_<name>.<ext> for paid media, uploads/... for everything else."""
+    """Where a file is stored:
+        ID documents (folder "kyc/...")  → private/kyc/<uid>/...   (only the admin gets links)
+        paid media                       → private/<uid>/...       (signed, expiring links)
+        everything else                  → uploads/<uid>/...       (public)
+    """
     base = re.sub(r"\.[^.]*$", "", filename or "file")
     base = re.sub(r"[^\w\-]", "_", base, flags=re.ASCII)[-60:] or "file"
-    root = "private" if folder in PAID_UPLOAD_FOLDERS else "uploads"
+    if folder == "kyc" or folder.startswith("kyc/"):
+        root = "private/kyc"
+    elif folder in PAID_UPLOAD_FOLDERS:
+        root = "private"
+    else:
+        root = "uploads"
     return f"{root}/{uid}/{int(time.time() * 1000)}_{base}.{ext}"
 
 

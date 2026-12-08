@@ -187,3 +187,21 @@ def test_late_expired_never_undoes_credit(topup):
     payments.handle_ipn(topup, ipn("expired", 10.15))
     assert topup.data("crypto_payments/p9")["status"] == "completed"
     assert topup.data("user_balances/fan")["balance"] == 10
+
+
+# ── KYC ID photos ────────────────────────────────────────────────────────────
+def test_kyc_uploads_go_to_private_kyc():
+    assert uploads.storage_path("u1", "passport.jpg", "kyc/u1", "jpg").startswith("private/kyc/u1/")
+    assert uploads.storage_path("u1", "a.jpg", "kyc", "jpg").startswith("private/kyc/u1/")
+    assert not uploads.is_paid_video("video/mp4", "kyc/u1")  # never watermarked
+
+
+def test_kyc_media_signed_links(db, monkeypatch):
+    from unlukt import media
+    monkeypatch.setenv("BUNNY_TOKEN_KEY", "k")
+    cdn = "https://unlukt.b-cdn.net"
+    db.seed("kyc/u1", {"idFrontUrl": f"{cdn}/private/kyc/u1/f.jpg", "idBackUrl": f"{cdn}/private/kyc/u1/b.jpg"})
+    links = media.kyc_media(db, "u1")
+    assert "/private/kyc/u1/f.jpg?token=" in links["idFrontUrl"] and links["selfieUrl"] is None
+    db.seed("users/old", {"kycData": {"selfieUrl": f"{cdn}/uploads/old/s.jpg"}})  # legacy inline
+    assert media.kyc_media(db, "old")["selfieUrl"] == f"{cdn}/uploads/old/s.jpg"

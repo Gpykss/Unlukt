@@ -220,6 +220,17 @@ def getMedia(req: https_fn.CallableRequest):
     return media.get_media(db(), uid, req.data or {})
 
 
+@https_fn.on_call()
+def getKycMedia(req: https_fn.CallableRequest):
+    """Admin only: short-lived links to an applicant's ID photos (they live in private/kyc/)."""
+    uid = signed_in(req)
+    require_admin(uid)
+    user_id = str((req.data or {}).get("userId") or "")
+    if not user_id:
+        raise HttpsError(FunctionsErrorCode.INVALID_ARGUMENT, "userId required")
+    return media.kyc_media(db(), user_id)
+
+
 @https_fn.on_call(memory=options.MemoryOption.MB_512)
 def publishPost(req: https_fn.CallableRequest):
     uid = signed_in(req)

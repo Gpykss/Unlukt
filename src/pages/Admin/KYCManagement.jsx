@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, getDocs, getDoc, updateDoc, doc } from 'firebase/firestore';
-import { db } from '../../config/firebase';
+import { db, functions, fnName } from '../../config/firebase';
+import { httpsCallable } from 'firebase/functions';
 import { withContact } from '../../utils/adminContact';
 
 export default function KYCManagement() {
@@ -29,6 +30,15 @@ export default function KYCManagement() {
   const [actionLoading, setActionLoading] = useState(false);
   const [rejectionReason, setRejectionReason] = useState('');
   const [showRejectModal, setShowRejectModal] = useState(false);
+  // ID photos are private: the server hands the admin short-lived links when an application is opened
+  const [kycLinks, setKycLinks] = useState(null);
+  useEffect(() => {
+    setKycLinks(null);
+    if (!selectedApp?.id) return;
+    httpsCallable(functions, fnName('getKycMedia'))({ userId: selectedApp.id })
+      .then((res) => setKycLinks(res.data || {}))
+      .catch(() => setKycLinks({}));
+  }, [selectedApp?.id]);
 
   useEffect(() => {
     loadApplications();
@@ -405,13 +415,18 @@ export default function KYCManagement() {
                   <p className="text-sm font-semibold text-gray-700 mb-3">📎 Uploaded Documents</p>
                   <div className="grid grid-cols-3 gap-3">
                     {[
-                      { label: 'ID Front',        url: selectedApp.kycData?.idFrontUrl },
-                      { label: 'ID Back',         url: selectedApp.kycData?.idBackUrl  },
-                      { label: 'Selfie with ID',  url: selectedApp.kycData?.selfieUrl  },
+                      { label: 'ID Front',        url: kycLinks?.idFrontUrl },
+                      { label: 'ID Back',         url: kycLinks?.idBackUrl  },
+                      { label: 'Selfie with ID',  url: kycLinks?.selfieUrl  },
                     ].map(({ label, url }) => (
                       <div key={label} className="flex flex-col items-center">
                         <p className="text-xs text-gray-500 mb-1 font-medium">{label}</p>
-                        {url ? (
+                        {!kycLinks ? (
+                          <div className="w-full rounded-xl border-2 border-gray-200 bg-gray-50 flex items-center justify-center text-gray-400 text-xs"
+                            style={{ aspectRatio: '4/3' }}>
+                            Loading…
+                          </div>
+                        ) : url ? (
                           <a href={url} target="_blank" rel="noopener noreferrer"
                             className="block w-full rounded-xl overflow-hidden border-2 border-gray-200 hover:border-rose-400 transition group relative"
                             style={{ aspectRatio: '4/3' }}

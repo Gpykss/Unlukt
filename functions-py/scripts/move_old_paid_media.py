@@ -1,7 +1,9 @@
-"""Move OLD paid media out of the public folder into /private/ (where links need a token).
+"""Move OLD paid media and ID photos out of the public folder into /private/ (links need a token).
 
-Before the private folder existed, paid posts and locked messages were uploaded to /uploads/,
-so anyone with the link can still open them. This script finds them and moves them.
+Before the private folder existed, paid posts, locked messages and creators' ID photos (KYC)
+were uploaded to /uploads/, so anyone with the link can still open them. This finds and moves them.
+Very old applications also kept the ID details (ID number, date of birth, address) on the PUBLIC
+profile document — those are moved to the private kyc/{uid} document and removed from the profile.
 
 Three modes — run them in this order:
 
@@ -63,16 +65,21 @@ def public_path(url):
     return None if path.startswith("private/") else path
 
 
-def private_path(old_path: str, owner: str) -> str:
-    """uploads/<uid>/<name> → private/<uid>/<name> (other shapes go under the owner's folder)."""
+KYC_FIELDS = ("idFrontUrl", "idBackUrl", "selfieUrl")
+
+
+def private_path(old_path: str, owner: str, kyc: bool = False) -> str:
+    """uploads/<uid>/<name> → private/<uid>/<name>; ID photos → private/kyc/<uid>/<name>."""
     parts = old_path.split("/")
+    if kyc:
+        return f"private/kyc/{owner or 'unknown'}/{parts[-1]}"
     if len(parts) >= 3 and parts[0] == "uploads":
         return "private/" + "/".join(parts[1:])
     return f"private/{owner or 'unknown'}/{parts[-1]}"
 
 
-def new_url(old_path: str, owner: str) -> str:
-    return f"https://{CDN_HOST}/{private_path(old_path, owner)}"
+def new_url(old_path: str, owner: str, kyc: bool = False) -> str:
+    return f"https://{CDN_HOST}/{private_path(old_path, owner, kyc)}"
 
 
 def copy_file(password: str, old_path: str, dest_path: str) -> None:
@@ -119,6 +126,19 @@ def find(db):
             if files:
                 jobs.append({"kind": "unprotected_post", "doc": post.reference.path, "owner": d.get("userId"),
                              "files": files})
+    # D. creators' ID photos in kyc/{uid}
+    for k in db.collection("kyc").stream():
+        d = k.to_dict() or {}
+        files = [public_path(d.get(f)) for f in KYC_FIELDS if public_path(d.get(f))]
+        if files:
+            jobs.append({"kind": "kyc", "doc": k.reference.path, "owner": k.id, "files": files})
+
+    # E. very old applications: ID details still ON THE PUBLIC PROFILE (users/{uid}.kycData)
+    for u in db.collection("users").stream():
+        kd = (u.to_dict() or {}).get("kycData")
+        if isinstance(kd, dict) and kd:
+            files = [public_path(kd.get(f)) for f in KYC_FIELDS if public_path(kd.get(f))]
+            jobs.append({"kind": "kyc_inline", "doc": u.reference.path, "owner": u.id, "files": files})
     return jobs
 
 
@@ -128,18 +148,26 @@ def move(db, jobs, password):
     done = {entry["old"] for entry in log}
     for job in jobs:
         owner = job["owner"]
+        kyc = job["kind"] in ("kyc", "kyc_inline")
         try:
             for old in job["files"]:
                 if old not in done:
-                    copy_file(password, old, private_path(old, owner))
+                    copy_file(password, old, private_path(old, owner, kyc))
         except FileNotFoundError as e:
             print(f"  ! missing on Bunny, skipped: {e}  ({job['doc']})")
             continue
 
         ref = db.document(job["doc"])
         d = ref.get().to_dict() or {}
-        swap = lambda u: new_url(public_path(u), owner) if public_path(u) else u  # noqa: E731
-        if job["kind"] == "post":
+        swap = lambda u: new_url(public_path(u), owner, kyc) if public_path(u) else u  # noqa: E731
+        if job["kind"] == "kyc":
+            ref.update({f: swap(d[f]) for f in KYC_FIELDS if d.get(f)})
+        elif job["kind"] == "kyc_inline":
+            # move the details to the private kyc doc, then take them OFF the public profile
+            details = {**d.get("kycData", {}), **{f: swap(d["kycData"][f]) for f in KYC_FIELDS if d["kycData"].get(f)}}
+            db.document(f"kyc/{owner}").set({**details, "userId": owner}, merge=True)
+            ref.update({"kycData": firestore.DELETE_FIELD})
+        elif job["kind"] == "post":
             items = [{**i, **{k: swap(i[k]) for k in ("url", "thumbnailUrl") if i.get(k)}} for i in d.get("items") or []]
             ref.update({"items": items})
         elif job["kind"] == "message":
@@ -149,10 +177,11 @@ def move(db, jobs, password):
             ref.update({"images": images})
 
         for old in job["files"]:
-            log.append({"old": old, "new": private_path(old, owner), "doc": job["doc"]})
+            log.append({"old": old, "new": private_path(old, owner, kyc), "doc": job["doc"]})
             done.add(old)
         json.dump(log, open(LOG_FILE, "w"), indent=1)  # saved after every document
-        print(f"  moved {len(job['files'])} file(s)  {job['doc']}")
+        print(f"  moved {len(job['files'])} file(s)  {job['doc']}"
+              + ("  (+ ID details taken off the public profile)" if job["kind"] == "kyc_inline" else ""))
     print(f"\nDone. {len(log)} file(s) now in /private/. Old copies are still there — check paid media "
           f"opens in the app, then run with --delete-old.")
 
@@ -193,10 +222,12 @@ if __name__ == "__main__":
     counts = {}
     for j in jobs:
         counts[j["kind"]] = counts.get(j["kind"], 0) + 1
-    print("\nOld paid media still in the PUBLIC folder:")
+    print("\nOld paid media / ID photos still PUBLIC:")
     print(f"  paid / subscriber posts:          {counts.get('post', 0)}")
     print(f"  locked messages:                  {counts.get('message', 0)}")
     print(f"  very old posts (never protected): {counts.get('unprotected_post', 0)}")
+    print(f"  creators' ID photos (KYC):        {counts.get('kyc', 0)}")
+    print(f"  ID details on PUBLIC profiles:    {counts.get('kyc_inline', 0)}")
     print(f"  files in total:                   {sum(len(j['files']) for j in jobs)}")
     if MODE == "move":
         print("\nMoving…")

@@ -258,6 +258,20 @@ def viewer_url(db, url: str, *, video: bool, stamp_for: str | None) -> str:
     return sign(url)
 
 
+KYC_FIELDS = ("idFrontUrl", "idBackUrl", "selfieUrl")
+
+
+def kyc_media(db, user_id: str) -> dict:
+    """Signed 15-minute links to one applicant's ID photos — called by the admin only (main.py checks).
+
+    The photos are in private/kyc/, so without these links nobody can open them.
+    """
+    kyc = data(db.document(f"kyc/{user_id}").get())
+    if not kyc:  # older applications kept the details on the user document
+        kyc = data(db.document(f"users/{user_id}").get()).get("kycData") or {}
+    return {k: signed_url(kyc[k], IMAGE_TTL) if kyc.get(k) else None for k in KYC_FIELDS}
+
+
 def _is_admin(db, uid) -> bool:
     return bool(uid) and data(db.document(f"users/{uid}").get()).get("isAdmin") is True
 

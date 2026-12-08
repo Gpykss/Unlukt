@@ -42,3 +42,20 @@ def test_find_and_move(db, monkeypatch, tmp_path):
     assert len(copied) == 3
     mover.move(db, mover.find(db), "pw")  # second run: nothing left to move
     assert len(copied) == 3
+
+
+def test_kyc_photos_and_public_id_details(db, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    db.seed("kyc/u1", {"userId": "u1", "idFrontUrl": f"{CDN}/uploads/u1/f.jpg", "selfieUrl": f"{CDN}/uploads/u1/s.jpg"})
+    db.seed("users/old", {"username": "old", "kycData": {"idNumber": "A123", "idBackUrl": f"{CDN}/uploads/old/b.jpg"}})
+    db.seed("users/clean", {"username": "clean"})
+    jobs = mover.find(db)
+    assert sorted(j["kind"] for j in jobs) == ["kyc", "kyc_inline"]
+    copied = []
+    monkeypatch.setattr(mover, "copy_file", lambda pw, old, new: copied.append(new))
+    mover.move(db, jobs, "pw")
+    assert db.data("kyc/u1")["idFrontUrl"] == f"{CDN}/private/kyc/u1/f.jpg"
+    assert "private/kyc/old/b.jpg" in copied
+    assert "kycData" not in db.data("users/old")               # off the public profile
+    assert db.data("kyc/old")["idNumber"] == "A123"            # kept privately
+    assert db.data("kyc/old")["idBackUrl"] == f"{CDN}/private/kyc/old/b.jpg"
