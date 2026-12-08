@@ -128,7 +128,7 @@ def callStatus(req: https_fn.CallableRequest):
     return money.creator_call_status(db(), str(d["creatorId"]))
 
 
-@https_fn.on_call()
+@https_fn.on_call(secrets=[BUNNY_STORAGE_PASSWORD], memory=options.MemoryOption.GB_1)
 def unlock(req: https_fn.CallableRequest):
     """Buy a paid post {postId} or a locked message {conversationId, messageId}."""
     uid = signed_in(req)
@@ -141,10 +141,9 @@ def unlock(req: https_fn.CallableRequest):
     r = ledger.unlock_message(db(), fan_uid=uid, conversation_id=str(d["conversationId"]), message_id=str(d["messageId"]))
     if not r["alreadyUnlocked"] and r["txId"]:
         _notify_ppv_unlock(uid, r["txId"], d["conversationId"])
-    url = r.get("bunnyPath") or ""
-    if url and not url.startswith("http"):
-        url = f"{uploads.BUNNY_PULL_ZONE}/{url.lstrip('/')}"
-    return {"url": media.signed_url(url), "alreadyUnlocked": r["alreadyUnlocked"], "txId": r["txId"]}
+    # Same link getMedia would give: a photo comes back stamped with this fan's @username
+    url = media.get_media(db(), uid, {"conversationId": d["conversationId"], "messageId": d["messageId"]})["url"]
+    return {"url": url, "alreadyUnlocked": r["alreadyUnlocked"], "txId": r["txId"]}
 
 
 def _notify_ppv_unlock(fan_uid: str, tx_id: str, conversation_id: str) -> None:
@@ -212,7 +211,7 @@ def sourceStats(req: https_fn.CallableRequest):
     return sources.source_stats(db(), since_days=(req.data or {}).get("sinceDays"))
 
 
-@https_fn.on_call()
+@https_fn.on_call(secrets=[BUNNY_STORAGE_PASSWORD], memory=options.MemoryOption.GB_1, timeout_sec=120)
 def getMedia(req: https_fn.CallableRequest):
     uid = req.auth.uid if req.auth else None
     if uid:

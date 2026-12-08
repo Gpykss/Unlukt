@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import io
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import math
 import os
@@ -20,6 +21,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from . import watermark
 from .bunny import sign_bunny_url
 from .common import DELETE_FIELD, SERVER_TIMESTAMP, data, fail, now_ms, number_or, round2, to_millis, to_minor
 
@@ -27,6 +29,8 @@ log = logging.getLogger(__name__)
 
 PRIVATE_PREFIX = "/private/"            # CDN folder that needs a signed link
 FREE_TTL = 10 * 365 * 24 * 3600         # a paid post turned free: its links may live "forever"
+IMAGE_TTL = 15 * 60                     # paid photo links die after 15 minutes (a copied link stops working)
+VIDEO_TTL = 60 * 60                     # videos need longer, or playback would cut out mid-video
 VIDEO_EXT = re.compile(r"\.(mp4|mov|avi|webm|mkv|m4v|3gp)(\?|$)", re.I)
 
 
@@ -195,9 +199,17 @@ def get_media(db, uid: str | None, d: dict) -> dict:
             fail("permission-denied", "Unlock or subscribe to see this")
         priv = db.document(f"mediaPrivate/post_{post_id}").get()
         items = (data(priv).get("items") or []) if priv.exists else [i for i in (p.get("images") or []) if i.get("url")]
-        return {"items": [{**i, "url": signed_url(i["url"]),
-                           **({"thumbnailUrl": signed_url(i["thumbnailUrl"])} if i.get("thumbnailUrl") else {})}
-                          for i in items]}
+        # The creator sees clean originals; everyone else gets photos stamped with their @username
+        stamp_for = None if kind == "free" or p.get("userId") == uid or _is_admin(db, uid) else uid
+
+        def one(i):
+            out = {**i, "url": viewer_url(db, i["url"], video=is_video_item(i), stamp_for=stamp_for)}
+            if i.get("thumbnailUrl"):
+                out["thumbnailUrl"] = signed_url(i["thumbnailUrl"], IMAGE_TTL)
+            return out
+
+        with ThreadPoolExecutor(max_workers=6) as pool:  # several photos are stamped at the same time
+            return {"items": list(pool.map(one, items))}
 
     conversation_id, message_id = d.get("conversationId"), d.get("messageId")
     if not conversation_id or not message_id:
@@ -217,11 +229,35 @@ def get_media(db, uid: str | None, d: dict) -> dict:
     priv_snap = db.document(f"mediaPrivate/{message_id}").get()
     priv = data(priv_snap)
     url = priv.get("bunnyPath") if priv_snap.exists else m.get("mediaUrl")
+    if url and not url.startswith("http"):
+        url = f"https://unlukt.b-cdn.net/{url.lstrip('/')}"
+    media_type = m.get("mediaType") or (priv.get("mediaType") if priv_snap.exists else None)
+    stamp_for = uid if m.get("isPPV") and m.get("senderId") != uid else None
     return {
-        "url": signed_url(url) if url else None,
-        "mediaType": m.get("mediaType") or (priv.get("mediaType") if priv_snap.exists else None),
+        "url": viewer_url(db, url, video=is_video_item({"type": media_type, "url": url}), stamp_for=stamp_for)
+               if url else None,
+        "mediaType": media_type,
         "content": (priv.get("content") or "") if priv_snap.exists else (m.get("content") or ""),
     }
+
+
+def viewer_url(db, url: str, *, video: bool, stamp_for: str | None) -> str:
+    """The link one viewer gets for one paid file.
+
+    video                 → signed, 1 hour (long enough to watch)
+    photo, stamp_for=uid  → that fan's own copy with their @username printed on it, signed 15 min
+    photo, creator/admin  → the clean original, signed 15 min
+    """
+    if video:
+        return signed_url(url, VIDEO_TTL)
+    sign = lambda u, ttl=IMAGE_TTL: signed_url(u, ttl)  # noqa: E731
+    if stamp_for and is_private_url(url) and os.environ.get("BUNNY_STORAGE_PASSWORD"):
+        return watermark.photo_for_fan(db, fan_uid=stamp_for, original_url=url, sign=sign)
+    return sign(url)
+
+
+def _is_admin(db, uid) -> bool:
+    return bool(uid) and data(db.document(f"users/{uid}").get()).get("isAdmin") is True
 
 
 def _ok_url(u) -> bool:

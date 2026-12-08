@@ -109,7 +109,7 @@ def test_private_folder_end_to_end(db, monkeypatch, fake_download):
     t = int(time.time())
     got = media.get_media(db, "cre", {"postId": r["id"]})["items"][0]["url"]
     exp = int(parse_qs(urlsplit(got).query)["expires"][0])
-    assert t + 3000 < exp <= t + 3700
+    assert t + 800 < exp <= t + 960  # paid photo links last 15 minutes
     db.seed(f"posts/{r['id']}", {**db.data(f"posts/{r['id']}"), "type": "free"})
     assert media.protect_post(db, r["id"], db.data(f"posts/{r['id']}")) == "restored"
     free_url = db.data(f"posts/{r['id']}")["images"][0]["url"]
