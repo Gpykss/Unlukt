@@ -5,6 +5,7 @@ import { Users, Plus, Search as SearchIcon, ArrowLeft, TrendingUp, Hash, X, Cloc
 import { useNavigate } from 'react-router-dom';
 import { collection, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
 import { db } from '../../config/firebase';
+import { fetchSubscriberCounts } from '../../services/subscriptionService';
 import FollowButton from '../../components/common/FollowButton';
 
 export default function Search() {
@@ -42,15 +43,8 @@ export default function Search() {
       const usersSnapshot = await getDocs(collection(db, 'users'));
       const creators = [];
 
-      const subsSnapshot = await getDocs(query(
-        collection(db, 'subscriptions'),
-        where('status', '==', 'active')
-      ));
-      const subCounts = {};
-      subsSnapshot.forEach(d => {
-        const creatorId = d.data().creatorId;
-        if (creatorId) subCounts[creatorId] = (subCounts[creatorId] || 0) + 1;
-      });
+      // Subscriber numbers come from the server (it never sends who subscribes to whom)
+      const subCounts = await fetchSubscriberCounts();
 
       usersSnapshot.forEach(d => {
         const data = d.data();

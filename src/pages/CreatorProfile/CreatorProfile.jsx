@@ -15,6 +15,7 @@ import {
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { getUserProfile, getUserByUsername, updateUserProfile } from '../../services/firestoreService';
+import { fetchSubscriberCounts } from '../../services/subscriptionService';
 import { getUserPosts } from '../../services/postService';
 import { hasActiveSubscription, getOrCreateConversation } from '../../services/messageService';
 import { blockUser, unblockUser, isUserBlocked, reportUser } from '../../services/userService';
@@ -245,23 +246,9 @@ export default function CreatorProfile() {
         return;
       }
 
-      // ✅ Count active subscribers directly from subscriptions collection (accurate for all existing subs)
-      let subscriberCount = 0;
-      try {
-        const subsSnap = await getDocs(query(
-          collection(db, 'subscriptions'),
-          where('creatorId', '==', uid),
-          where('status', '==', 'active')
-        ));
-        const now = new Date();
-        subscriberCount = subsSnap.docs.filter(d => {
-          const expiry = d.data().expiresAt?.toDate?.();
-          return !expiry || expiry > now;
-        }).length;
-      } catch (e) {
-        // fallback to stored count if query fails
-        subscriberCount = foundCreator.subscribersCount || foundCreator.subscribers || 0;
-      }
+      // Subscriber count from the server — a number only, never the list of subscribers
+      const counts = await fetchSubscriberCounts([uid]);
+      const subscriberCount = counts[uid] ?? (foundCreator.subscribersCount || foundCreator.subscribers || 0);
 
       const creatorObj = {
         uid,
@@ -373,23 +360,8 @@ export default function CreatorProfile() {
       const uid = foundCreator.uid || foundCreator.id;
 
       // Count active subscriptions directly from collection for accuracy if logged in
-      let activeCount = foundCreator.subscribersCount || foundCreator.subscribers || 0;
-      if (currentUser) {
-        try {
-          const subsSnap = await getDocs(query(
-            collection(db, 'subscriptions'),
-            where('creatorId', '==', uid),
-            where('status', '==', 'active')
-          ));
-          const now = new Date();
-          activeCount = subsSnap.docs.filter(d => {
-            const expiry = d.data().expiresAt?.toDate?.();
-            return !expiry || expiry > now;
-          }).length;
-        } catch (e) {
-          console.warn("Could not query subscriptions count for creator profile:", e);
-        }
-      }
+      const counts = await fetchSubscriberCounts([uid]);
+      const activeCount = counts[uid] ?? (foundCreator.subscribersCount || foundCreator.subscribers || 0);
 
       setCreator(prev => ({
         ...prev,
@@ -438,26 +410,20 @@ export default function CreatorProfile() {
       console.warn("Real-time creator snapshot warning:", err);
     });
 
-    // Real-time live active subscriber counter from subscriptions collection
-    const subsQ = query(
-      collection(db, 'subscriptions'),
-      where('creatorId', '==', creator.uid)
-    );
-    const unsubSubs = onSnapshot(subsQ, (snap) => {
-      const now = new Date();
-      const count = snap.docs.filter(d => {
-        const data = d.data();
-        const exp = data.expiresAt?.toDate?.() || (data.expiresAt?.seconds ? new Date(data.expiresAt.seconds * 1000) : null);
-        return (data.status === 'active' || !data.status) && (!exp || exp > now);
-      }).length;
-      setCreator(prev => prev ? { ...prev, subscribers: count } : prev);
-    }, (err) => {
-      console.warn("Real-time subscribers snapshot warning:", err);
+    // Subscriber count: asked from the server (numbers only) and refreshed every minute
+    let stopped = false;
+    const refreshCount = () => fetchSubscriberCounts([creator.uid]).then((counts) => {
+      if (!stopped && typeof counts[creator.uid] === 'number') {
+        setCreator(prev => prev ? { ...prev, subscribers: counts[creator.uid] } : prev);
+      }
     });
+    refreshCount();
+    const timer = setInterval(refreshCount, 60000);
 
     return () => {
       unsub();
-      unsubSubs();
+      stopped = true;
+      clearInterval(timer);
     };
   }, [creator?.uid]);
 

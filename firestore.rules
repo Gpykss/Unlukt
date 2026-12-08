@@ -130,7 +130,18 @@ service cloud.firestore {
 
     // ── Subscriptions ─────────────────────────────────────────────────────────
     match /subscriptions/{subscriptionId} {
-      allow read: if isAuthenticated();
+      // Private: only the fan, the creator, or an admin. (Counts come from the subscriberCounts
+      // function.) Document ids are <fanUid>_<creatorUid>, so "is my uid in the id" also works for
+      // documents that don't exist yet ("am I subscribed?" checks).
+      allow get: if isAuthenticated() && (
+        request.auth.uid in subscriptionId.split('_') ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.creatorId == request.auth.uid ||
+        isAdmin());
+      allow list: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.creatorId == request.auth.uid ||
+        isAdmin());
       allow create: if false; // paid on the server (spend → subscription)
       // The fan may only cancel; extending/activating is done by the server after payment
       allow update: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid

@@ -205,3 +205,17 @@ def test_kyc_media_signed_links(db, monkeypatch):
     assert "/private/kyc/u1/f.jpg?token=" in links["idFrontUrl"] and links["selfieUrl"] is None
     db.seed("users/old", {"kycData": {"selfieUrl": f"{cdn}/uploads/old/s.jpg"}})  # legacy inline
     assert media.kyc_media(db, "old")["selfieUrl"] == f"{cdn}/uploads/old/s.jpg"
+
+
+# ── Subscriber counts (numbers only) ─────────────────────────────────────────
+def test_subscriber_counts(db):
+    from unlukt import stats
+    stats._cache["at"] = 0
+    future, past = ms_ts(now() + 86_400_000), ms_ts(now() - 1000)
+    db.seed("subscriptions/a_c1", {"creatorId": "c1", "status": "active", "expiresAt": future})
+    db.seed("subscriptions/b_c1", {"creatorId": "c1", "status": "active", "expiresAt": future})
+    db.seed("subscriptions/d_c1", {"creatorId": "c1", "status": "active", "expiresAt": past})      # ran out
+    db.seed("subscriptions/e_c1", {"creatorId": "c1", "status": "cancelled", "expiresAt": future})
+    db.seed("subscriptions/a_c2", {"creatorId": "c2", "status": "active"})
+    assert stats.subscriber_counts(db, ["c1", "c3"]) == {"c1": 2, "c3": 0}
+    assert stats.subscriber_counts(db) == {"c1": 2, "c2": 1}

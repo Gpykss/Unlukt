@@ -5,8 +5,23 @@ import {
   collection, query, where, getDocs,
   serverTimestamp, Timestamp
 } from 'firebase/firestore';
-import { db } from '../config/firebase';
+import { db, functions, fnName } from '../config/firebase';
+import { httpsCallable } from 'firebase/functions';
 import { pay } from './payService';
+
+/**
+ * Subscriber counts from the server — numbers only. (The app used to download every subscription
+ * to count them, which let anyone see who subscribes to whom.)
+ * fetchSubscriberCounts(['uid1']) → { uid1: 12 };  fetchSubscriberCounts() → counts for every creator.
+ */
+export const fetchSubscriberCounts = async (creatorIds) => {
+  try {
+    const res = await httpsCallable(functions, fnName('subscriberCounts'))(creatorIds ? { creatorIds } : {});
+    return res.data?.counts || {};
+  } catch {
+    return {};
+  }
+};
 import { sendCreatorAutoMessage } from './messageService';
 
 export const DURATIONS = {

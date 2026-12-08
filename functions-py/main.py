@@ -34,8 +34,8 @@ from firebase_functions import firestore_fn, https_fn, options, scheduler_fn
 from firebase_functions.https_fn import FunctionsErrorCode, HttpsError
 from firebase_functions.params import SecretParam
 
-from unlukt import (agora, ambassador, emails, jobs, ledger, media, money, payments, sources, uploads,
-                    watermark)
+from unlukt import (agora, ambassador, emails, jobs, ledger, media, money, payments, sources, stats,
+                    uploads, watermark)
 from unlukt.accounts import Unauthorized, email_of, is_admin, verify_bearer
 from unlukt.common import SERVER_TIMESTAMP, INCREMENT, data, num
 from unlukt.rate_limit import over_limit
@@ -218,6 +218,18 @@ def getMedia(req: https_fn.CallableRequest):
     if uid:
         limit(f"media_{uid}", 300, 60_000, "Slow down")
     return media.get_media(db(), uid, req.data or {})
+
+
+@https_fn.on_call()
+def subscriberCounts(req: https_fn.CallableRequest):
+    """How many active subscribers creators have — numbers only, never who.
+
+    {creatorIds: [...]} for specific creators, or {} for everyone (cached 5 minutes).
+    Works without signing in: the counts are public, the subscriptions are not.
+    """
+    ids = (req.data or {}).get("creatorIds")
+    ids = [str(i) for i in ids if i][:30] if isinstance(ids, list) else None
+    return {"counts": stats.subscriber_counts(db(), ids)}
 
 
 @https_fn.on_call()
