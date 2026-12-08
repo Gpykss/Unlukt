@@ -168,7 +168,9 @@ def delete_old(password):
         if entry.get("deleted"):
             continue
         # only delete the old one if the new copy really exists
-        check = requests.head(f"{STORAGE}/{entry['new']}", headers={"AccessKey": password}, timeout=60)
+        # (Bunny storage doesn't answer HEAD requests, so ask with GET and stop after the headers)
+        check = requests.get(f"{STORAGE}/{entry['new']}", headers={"AccessKey": password}, timeout=60, stream=True)
+        check.close()
         if check.status_code != 200:
             print(f"  ! new copy not found, kept old: {entry['old']}")
             continue
