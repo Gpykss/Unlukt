@@ -69,3 +69,69 @@ def test_stamping_failure_still_shows_the_photo(db, bunny, monkeypatch):
     url = watermark.photo_for_fan(db, fan_uid="fan", original_url=f"{CDN}/private/cre/a.jpg",
                                   sign=lambda u, ttl=900: media.signed_url(u, ttl))
     assert "/private/cre/a.jpg?token=" in url
+
+
+def make_video(tmp_path, w=640, h=360):
+    import subprocess
+
+    import imageio_ffmpeg
+    path = tmp_path / "in.mov"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c=blue:s={w}x{h}:d=2",
+                    "-f", "lavfi", "-i", "sine=f=440:d=2", "-shortest", str(path)], check=True)
+    return path.read_bytes()
+
+
+def test_stamp_video_burns_text_into_frames(tmp_path):
+    import imageio_ffmpeg
+    src = make_video(tmp_path)
+    out = watermark.stamp_video(src, "unlukt.com/@drisana")
+    (tmp_path / "out.mp4").write_bytes(out)
+    frames = imageio_ffmpeg.read_frames(str(tmp_path / "out.mp4"))
+    meta = next(frames)
+    first = next(frames)
+    frames.close()
+    assert meta["size"] == (640, 360)
+    pixels = {tuple(first[i:i + 3]) for i in range(0, len(first), 3 * 7)}
+    assert len(pixels) > 5  # not plain blue any more: the text is in the frames
+
+
+def test_paid_video_is_stamped_in_the_background(db, tmp_path, monkeypatch):
+    from unlukt import uploads
+    assert uploads.is_paid_video("video/mp4", "paid") and not uploads.is_paid_video("video/mp4", "posts")
+    assert not uploads.is_paid_video("image/jpeg", "paid")
+    monkeypatch.setenv("BUNNY_TOKEN_KEY", "k")
+    monkeypatch.setenv("BUNNY_STORAGE_PASSWORD", "pw")
+    stored = {"private/cre/v.mp4": make_video(tmp_path)}
+
+    class Res:
+        def __init__(self, content=b""):
+            self.content, self.ok = content, True
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(watermark.requests, "get", lambda url, **k: Res(stored[url.split("/unlukt/", 1)[1]]))
+    monkeypatch.setattr(watermark.requests, "put",
+                        lambda url, data, **k: stored.__setitem__(url.split("/unlukt/", 1)[1], data) or Res())
+
+    # 1. upload finished → job queued; fans still get the original meanwhile
+    watermark.queue_video(db, path="private/cre/v.mp4", creator_uid="cre", creator_name="drisana")
+    url = f"{CDN}/private/cre/v.mp4"
+    assert "/private/cre/v.mp4?" in media.viewer_url(db, url, video=True, stamp_for="fan")
+    # 2. the background function runs
+    job_id = watermark.video_key("private/cre/v.mp4")
+    assert watermark.run_video_job(db, job_id, db.data(f"video_jobs/{job_id}")) == "done"
+    assert any(k.startswith("private/wm-video/cre/") for k in stored)
+    # 3. fans now get the stamped copy; the creator keeps the original
+    assert "/private/wm-video/cre/" in media.viewer_url(db, url, video=True, stamp_for="fan")
+    assert "/private/cre/v.mp4?" in media.viewer_url(db, url, video=True, stamp_for=None)
+
+
+def test_broken_video_job_fails_quietly(db, monkeypatch):
+    monkeypatch.setenv("BUNNY_STORAGE_PASSWORD", "pw")
+    monkeypatch.setattr(watermark.requests, "get", lambda url, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    watermark.queue_video(db, path="private/cre/x.mp4", creator_uid="cre", creator_name="d")
+    job_id = watermark.video_key("private/cre/x.mp4")
+    assert watermark.run_video_job(db, job_id, db.data(f"video_jobs/{job_id}")) == "failed"
+    assert db.data(f"video_jobs/{job_id}")["status"] == "failed"

@@ -244,12 +244,14 @@ def get_media(db, uid: str | None, d: dict) -> dict:
 def viewer_url(db, url: str, *, video: bool, stamp_for: str | None) -> str:
     """The link one viewer gets for one paid file.
 
-    video                 → signed, 1 hour (long enough to watch)
+    video                 → signed, 1 hour (long enough to watch); fans get the stamped copy when ready
     photo, stamp_for=uid  → that fan's own copy with their @username printed on it, signed 15 min
     photo, creator/admin  → the clean original, signed 15 min
     """
     if video:
-        return signed_url(url, VIDEO_TTL)
+        # Fans get the copy with the creator's name burned in, once the background job made it
+        stamped = watermark.stamped_video_path(db, url) if stamp_for else None
+        return signed_url(f"https://unlukt.b-cdn.net/{stamped}" if stamped else url, VIDEO_TTL)
     sign = lambda u, ttl=IMAGE_TTL: signed_url(u, ttl)  # noqa: E731
     if stamp_for and is_private_url(url) and os.environ.get("BUNNY_STORAGE_PASSWORD"):
         return watermark.photo_for_fan(db, fan_uid=stamp_for, original_url=url, sign=sign)

@@ -50,6 +50,11 @@ def storage_path(uid: str, filename: str, folder: str, ext: str) -> str:
     return f"{root}/{uid}/{int(time.time() * 1000)}_{base}.{ext}"
 
 
+def is_paid_video(mime_type: str, folder: str) -> bool:
+    """Paid videos get the creator's name burned in — later, in the background (see watermark.py)."""
+    return folder in PAID_UPLOAD_FOLDERS and (mime_type or "").lower().startswith("video/")
+
+
 def put_to_bunny(path: str, content: bytes, mime_type: str, password: str) -> dict:
     """PUT the bytes into Bunny storage and return what the app stores."""
     mt = "image/jpeg" if mime_type.lower() == "image/jpg" else mime_type.lower()

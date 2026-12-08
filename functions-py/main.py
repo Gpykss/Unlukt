@@ -34,7 +34,8 @@ from firebase_functions import firestore_fn, https_fn, options, scheduler_fn
 from firebase_functions.https_fn import FunctionsErrorCode, HttpsError
 from firebase_functions.params import SecretParam
 
-from unlukt import (agora, ambassador, emails, jobs, ledger, media, money, payments, sources, uploads)
+from unlukt import (agora, ambassador, emails, jobs, ledger, media, money, payments, sources, uploads,
+                    watermark)
 from unlukt.accounts import Unauthorized, email_of, is_admin, verify_bearer
 from unlukt.common import SERVER_TIMESTAMP, INCREMENT, data, num
 from unlukt.rate_limit import over_limit
@@ -320,8 +321,14 @@ def uploadToBunny(req: https_fn.Request) -> https_fn.Response:
         ext = uploads.check_file(file.mimetype, len(content))
         if over_limit(db(), f"upload_{uid}", 120, HOUR_MS):
             return json_response({"error": "Upload limit reached — try again later"}, 429)
-        path = uploads.storage_path(uid, file.filename, str(req.form.get("folder") or "")[:40], ext)
-        return json_response(uploads.put_to_bunny(path, content, file.mimetype, BUNNY_STORAGE_PASSWORD.value))
+        folder = str(req.form.get("folder") or "")[:40]
+        path = uploads.storage_path(uid, file.filename, folder, ext)
+        result = uploads.put_to_bunny(path, content, file.mimetype, BUNNY_STORAGE_PASSWORD.value)
+        if uploads.is_paid_video(file.mimetype, folder):
+            # Burn "unlukt.com/@creator" in AFTER answering — the creator doesn't wait for it
+            me = data(db().document(f"users/{uid}").get())
+            watermark.queue_video(db(), path=path, creator_uid=uid, creator_name=me.get("username") or uid[:8])
+        return json_response(result)
     except Unauthorized as e:
         return json_response({"error": str(e)}, 401)
     except uploads.UploadError as e:
@@ -509,6 +516,15 @@ def protectPostMedia(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.
                                   memory=options.MemoryOption.MB_512)
 def protectMessageMedia(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     media.protect_message(db(), event.params["conversationId"], event.params["messageId"], data(event.data))
+
+
+@firestore_fn.on_document_created(document="video_jobs/{jobId}", secrets=[BUNNY_STORAGE_PASSWORD],
+                                  memory=options.MemoryOption.GB_4, cpu=2, timeout_sec=540)
+def stampPaidVideo(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
+    """Background: burn "unlukt.com/@creator" into a paid video (queued by uploadToBunny)."""
+    job = data(event.data)
+    if job.get("status") == "queued":
+        log.info("video stamp %s: %s", event.params["jobId"], watermark.run_video_job(db(), event.params["jobId"], job))
 
 
 @firestore_fn.on_document_updated(document="subscriptions/{subId}")

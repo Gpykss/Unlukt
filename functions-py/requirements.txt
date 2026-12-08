@@ -4,3 +4,4 @@ firebase-admin==7.8.0          # Firestore + Auth with admin rights
 requests==2.34.2               # HTTP calls to NowPayments, Bunny, Resend
 Pillow>=10.4,<14               # blurred previews of paid images
 agora-token-builder==1.0.0     # signs Agora video tokens
+imageio-ffmpeg==0.6.0          # a copy of ffmpeg, to burn the watermark into paid videos
