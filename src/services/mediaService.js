@@ -5,7 +5,7 @@ import { httpsCallable } from 'firebase/functions';
 import { functions, fnName } from '../config/firebase';
 
 const cache = new Map(); // key -> { at, value | promise }
-const TTL = 50 * 60 * 1000; // signed links last 1h
+const TTL = 12 * 60 * 1000; // paid photo links last 15 min on the server — refetch a little before that
 
 const cached = (key, load) => {
   const hit = cache.get(key);
@@ -15,7 +15,7 @@ const cached = (key, load) => {
   return value;
 };
 
-const getMediaFn = () => httpsCallable(functions, fnName('getMedia'), { timeout: 20000 });
+const getMediaFn = () => httpsCallable(functions, fnName('getMedia'), { timeout: 60000 });
 
 /** Real media items for a post the viewer can see: [{ url, type, width, height }] */
 export const getPostMedia = (postId) =>
