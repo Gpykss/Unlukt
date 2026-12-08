@@ -1,0 +1,10 @@
+{
+  "name": "rules-tests",
+  "private": true,
+  "type": "module",
+  "description": "Checks firestore.rules against a local Firestore emulator. Run from the repo root: see posts.test.mjs",
+  "dependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.0.0"
+  }
+}

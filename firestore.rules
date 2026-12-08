@@ -154,15 +154,54 @@ service cloud.firestore {
       allow read: if true;
       allow list: if true;
       // Locked posts with media are created by the server (publishPost) so originals are never public
+      // ── Counters: likes, shares, comment count ──
+      // Nobody (not even the post's owner) can type in a number. Each write may only move a
+      // counter by exactly one step, and a like must add/remove YOUR OWN name in likedBy.
+      function counters() { return ['likes', 'likedBy', 'shares', 'comments']; }
+      function oldNum(f) { return resource.data.get(f, 0); }
+      function newNum(f) { return request.resource.data.get(f, 0); }
+      function oldLikers() { return resource.data.get('likedBy', []); }
+      function newLikers() { return request.resource.data.get('likedBy', []); }
+      function me() { return [request.auth.uid].toSet(); }
+      function isLike() {
+        return changed().hasOnly(['likes', 'likedBy', 'updatedAt'])
+          && !(request.auth.uid in oldLikers())
+          && newLikers().toSet() == oldLikers().toSet().union(me())
+          && newLikers().size() == oldLikers().size() + 1
+          && newNum('likes') == oldNum('likes') + 1;
+      }
+      function isUnlike() {
+        return changed().hasOnly(['likes', 'likedBy', 'updatedAt'])
+          && request.auth.uid in oldLikers()
+          && newLikers().toSet() == oldLikers().toSet().difference(me())
+          && newLikers().size() < oldLikers().size()
+          && newNum('likes') == oldNum('likes') - 1;
+      }
+      function isShare() {
+        return changed().hasOnly(['shares', 'updatedAt']) && newNum('shares') == oldNum('shares') + 1;
+      }
+      function isCommentCount() {
+        return changed().hasOnly(['comments', 'updatedAt'])
+          && (newNum('comments') == oldNum('comments') + 1 || newNum('comments') == oldNum('comments') - 1);
+      }
+      // Old posts saved with a broken createdAt get their real date written back (utils/postTime.js)
+      function isDateFix() {
+        return changed().hasOnly(['createdAt', 'updatedAt'])
+          && !(resource.data.get('createdAt', null) is timestamp)
+          && request.resource.data.createdAt is timestamp;
+      }
+
+      // New posts start at zero
       allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid
-        && (request.resource.data.get('type', 'free') == 'free' || request.resource.data.get('images', []).size() == 0);
-      allow update: if (isOwner(resource.data.userId)
-          && !(changed().hasAny(['images', 'mediaProtected']) && request.resource.data.get('type', 'free') != 'free'))
-        || isAdmin() || (
-        isAuthenticated() &&
-        changed().hasOnly(['likes', 'likedBy', 'shares', 'comments', 'commentsCount', 'commentCount', 'views', 'viewCount', 'updatedAt', 'createdAt']) &&
-        (!changed().hasAny(['createdAt']) || !(resource.data.get('createdAt', null) is timestamp))
-      );
+        && (request.resource.data.get('type', 'free') == 'free' || request.resource.data.get('images', []).size() == 0)
+        && request.resource.data.get('likes', 0) == 0 && request.resource.data.get('likedBy', []).size() == 0
+        && request.resource.data.get('shares', 0) == 0 && request.resource.data.get('comments', 0) == 0;
+      allow update: if isAdmin()
+        // the owner edits their own post (pin, archive, caption…) but can't touch the counters
+        || (isOwner(resource.data.userId) && !changed().hasAny(counters())
+            && !(changed().hasAny(['images', 'mediaProtected']) && request.resource.data.get('type', 'free') != 'free'))
+        // anyone signed in: one like / unlike / share / comment step, or the date fix
+        || (isAuthenticated() && (isLike() || isUnlike() || isShare() || isCommentCount() || isDateFix()));
       allow delete: if isOwner(resource.data.userId) || isAdmin();
 
       match /comments/{commentId} {
