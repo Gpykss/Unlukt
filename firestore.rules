@@ -549,12 +549,39 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isAuthenticated() && resource.data.userId == request.auth.uid;
       allow list: if isAuthenticated() && resource.data.userId == request.auth.uid;
-      // Social pings only, signed as yourself. Money/booking notices ("payment received", "tip",
-      // "refund"…) are written by the server so they can't be faked.
+      // The app itself only sends 3 kinds: follow, like, comment. Everything else (tips, refunds,
+      // payouts, call reminders…) is written by the server, so nobody can fake those.
+      // The text is fixed, the name/photo must be the sender's real ones, and a like/comment
+      // notice must point at a real post owned by the person being notified.
+      function notif() { return request.resource.data; }
+      function sender() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+      function notifPost() { return get(/databases/$(database)/documents/posts/$(notif().postId)).data; }
+      function isRealSender() {
+        return notif().actorId == request.auth.uid
+          && notif().userId is string && notif().userId != request.auth.uid
+          && notif().read == false && notif().createdAt == request.time
+          && notif().get('actorName', 'Someone') in [sender().get('displayName', 'Someone'), sender().get('name', 'Someone'), 'Someone']
+          && (notif().get('actorAvatar', null) == null
+              || notif().actorAvatar == sender().get('avatar', null) || notif().actorAvatar == sender().get('photoURL', null))
+          && (notif().get('actorUsername', null) == null || notif().actorUsername == sender().get('username', null));
+      }
+      function isAboutTheirPost() {
+        return notif().postId is string && notifPost().userId == notif().userId
+          && (notif().get('postImage', null) == null
+              || (notifPost().get('images', []).size() > 0 && notif().postImage == notifPost().images[0].get('url', null)));
+      }
       allow create: if isAuthenticated()
-        && request.resource.data.get('actorId', '') == request.auth.uid
-        && request.resource.data.type in ['like', 'follow', 'comment', 'message', 'mention', 'reply']
-        && request.resource.data.userId is string;
+        && notif().keys().hasOnly(['type', 'userId', 'actorId', 'actorName', 'actorAvatar', 'actorUsername',
+                                   'message', 'postId', 'postImage', 'read', 'createdAt'])
+        && isRealSender()
+        && (
+          (notif().type == 'follow' && notif().message == 'started following you'
+            && !notif().keys().hasAny(['postId', 'postImage']))
+          || (notif().type == 'like' && notif().message == 'liked your post'
+            && isAboutTheirPost() && request.auth.uid in notifPost().get('likedBy', []))
+          || (notif().type == 'comment' && notif().message is string
+            && notif().message.matches('(?s)commented: ".{0,53}"') && isAboutTheirPost())
+        );
       allow update: if isOwner(resource.data.userId) && changed().hasOnly(['read', 'readAt']);
       allow delete: if isOwner(resource.data.userId) || isAdmin();
     }
