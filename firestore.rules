@@ -516,9 +516,17 @@ service cloud.firestore {
     match /communities/{communityId} {
       allow read: if true;
       allow create: if isAuthenticated() && isCreator();
+      // memberCount is kept by the server (+1 on join). The only change from the app: -1 when
+      // YOU leave, in the same batch that deletes your membership (see leaveCommunity()).
+      function myMembership() {
+        return /databases/$(database)/documents/community_members/$(request.auth.uid + '_' + communityId);
+      }
       allow update: if isAuthenticated() && (
-        resource.data.creatorId == request.auth.uid || isAdmin()
-        || changed().hasOnly(['memberCount']) // leaving updates the member count
+        isAdmin()
+        || (resource.data.creatorId == request.auth.uid && !changed().hasAny(['memberCount', 'creatorId']))
+        || (changed().hasOnly(['memberCount'])
+            && request.resource.data.get('memberCount', 0) == resource.data.get('memberCount', 0) - 1
+            && exists(myMembership()) && !existsAfter(myMembership()))
       );
       allow delete: if isAuthenticated() && (
         resource.data.creatorId == request.auth.uid || isAdmin()

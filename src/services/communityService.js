@@ -3,7 +3,7 @@
 import { 
   collection, doc, setDoc, getDoc, getDocs,
   updateDoc, deleteDoc, query, where, orderBy,
-  limit, increment, serverTimestamp, arrayUnion, arrayRemove
+  limit, increment, serverTimestamp, arrayUnion, arrayRemove, writeBatch
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 
@@ -65,41 +65,23 @@ export const getCommunity = async (communityId) => {
   }
 };
 
-export const joinCommunity = async (userId, communityId, subscriptionData = {}) => {
-  try {
-    const memberRef = doc(db, 'community_members', `${userId}_${communityId}`);
-    // Check if already a member — don't duplicate or increment count
-    const existing = await getDoc(memberRef);
-    if (existing.exists()) {
-      console.log('Already a member, skipping join');
-      return existing.data();
-    }
-    const member = {
-      id: `${userId}_${communityId}`,
-      communityId,
-      userId,
-      role: 'member',
-      joinedAt: serverTimestamp(),
-      subscriptionStatus: 'active',
-      subscriptionEnd: subscriptionData.subscriptionEnd || null,
-      lastActive: serverTimestamp()
-    };
-    await setDoc(memberRef, member);
-    await updateDoc(doc(db, 'communities', communityId), { memberCount: increment(1) });
-    await updateDoc(doc(db, 'users', userId), { communitiesJoined: increment(1) });
-    return member;
-  } catch (error) {
-    console.error('Error joining community:', error);
-    throw error;
-  }
-};
+// Joining (free or paid) is done by the server (joinCommunity callable), which also adds 1 to memberCount.
 
 export const leaveCommunity = async (userId, communityId) => {
   try {
-    // Direct delete using deterministic ID
-    await deleteDoc(doc(db, 'community_members', `${userId}_${communityId}`));
+    const memberRef = doc(db, 'community_members', `${userId}_${communityId}`);
+    // Remove the membership AND take 1 off memberCount in ONE batch. The database rule only allows
+    // "-1" when it can see your membership disappearing in that same write, so nobody can lower
+    // (or raise) a community's member count by hand.
+    try {
+      const batch = writeBatch(db);
+      batch.delete(memberRef);
+      batch.update(doc(db, 'communities', communityId), { memberCount: increment(-1) });
+      await batch.commit();
+    } catch {
+      await deleteDoc(memberRef); // e.g. the community was deleted: still let them leave
+    }
     // Counters are cosmetic — never fail the leave because of them
-    await updateDoc(doc(db, 'communities', communityId), { memberCount: increment(-1) }).catch(() => {});
     await updateDoc(doc(db, 'users', userId), { communitiesJoined: increment(-1) }).catch(() => {});
     return true;
   } catch (error) {
