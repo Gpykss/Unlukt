@@ -13,6 +13,7 @@ const base = { userId: 'owner', type: 'free', likes: 0, likedBy: [], shares: 0, 
 const like = (db,u) => updateDoc(doc(db,'posts/p'), { likes: increment(1), likedBy: arrayUnion(u), updatedAt: serverTimestamp() });
 const unlike = (db,u) => updateDoc(doc(db,'posts/p'), { likes: increment(-1), likedBy: arrayRemove(u), updatedAt: serverTimestamp() });
 let ok = 0, bad = 0;
+// The "PERMISSION_DENIED" lines Firestore prints are the blocked writes we EXPECT. Only PASS/FAIL matter.
 const t = async (name, p, good) => { try { await (good ? assertSucceeds(p) : assertFails(p)); ok++; console.log('PASS', name); } catch(e) { bad++; console.log('FAIL', name, e.message?.slice(0,120)); } };
 
 await seed(base);
@@ -25,7 +26,8 @@ await t('owner sets likes 9999', updateDoc(doc(as('owner'),'posts/p'), { likes: 
 await t('fan unlikes', unlike(as('fan'),'fan'), true);
 await t('fan unlikes again', unlike(as('fan'),'fan'), false);
 await t('fan removes owner like', updateDoc(doc(as('fan'),'posts/p'), { likes: increment(-1), likedBy: arrayRemove('owner') }), false);
-await t('like via transaction (app code)', runTransaction(as('fan3'), async tx => { const s = await tx.get(doc(as('fan3'),'posts/p')); tx.update(s.ref, { likes: increment(1), likedBy: arrayUnion('fan3'), updatedAt: serverTimestamp() }); }), true);
+const fan3 = as('fan3');
+await t('like via transaction (app code)', runTransaction(fan3, async tx => { const s = await tx.get(doc(fan3,'posts/p')); tx.update(s.ref, { likes: increment(1), likedBy: arrayUnion('fan3'), updatedAt: serverTimestamp() }); }), true);
 await t('share +1', updateDoc(doc(as('fan'),'posts/p'), { shares: increment(1), updatedAt: serverTimestamp() }), true);
 await t('share +50', updateDoc(doc(as('fan'),'posts/p'), { shares: increment(50) }), false);
 await t('comment +1', updateDoc(doc(as('fan'),'posts/p'), { comments: increment(1), updatedAt: serverTimestamp() }), true);
