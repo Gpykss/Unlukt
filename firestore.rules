@@ -205,18 +205,52 @@ service cloud.firestore {
       allow delete: if isOwner(resource.data.userId) || isAdmin();
 
       match /comments/{commentId} {
+        // A comment must be signed with YOUR id, YOUR real name/photo, and the badge
+        // (creator / supporter / vip / superfan) you really have with this creator.
+        function postOwner() { return get(/databases/$(database)/documents/posts/$(postId)).data.userId; }
+        function commenter() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+        function subPath() {
+          return /databases/$(database)/documents/subscriptions/$(request.auth.uid + '_' + postOwner());
+        }
+        function subBadgeMatches() { // only called once we know the subscription exists
+          let sub = get(subPath()).data;
+          let subTier = sub.get('tier', null);
+          return sub.get('status', '') in ['active', 'cancelled']
+            && (!(sub.get('expiresAt', null) is timestamp) || sub.expiresAt > request.time)
+            && request.resource.data.userTier == ((subTier == null || subTier == '') ? 'supporter' : subTier);
+        }
+        function badgeIsReal() {
+          let badge = request.resource.data.get('userTier', null);
+          return badge == null
+            || (badge == 'creator' && request.auth.uid == postOwner())
+            || (request.auth.uid != postOwner() && exists(subPath()) && subBadgeMatches());
+        }
         allow read: if true;
-        allow create: if isAuthenticated();
-        allow update: if isAuthenticated() && resource.data.userId == request.auth.uid;
-        allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+        allow create: if isAuthenticated()
+          && request.resource.data.keys().hasOnly(['id', 'userId', 'text', 'userName', 'userAvatar', 'userTier', 'createdAt'])
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.get('id', commentId) == commentId
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000
+          && request.resource.data.get('userName', 'Anonymous') in [commenter().get('displayName', 'Anonymous'), 'Anonymous']
+          && (request.resource.data.get('userAvatar', null) == null || request.resource.data.userAvatar == commenter().get('avatar', null))
+          && badgeIsReal();
+        // Only the text can be edited, by the person who wrote it (the app has no edit button yet)
+        allow update: if isAuthenticated() && resource.data.userId == request.auth.uid
+          && changed().hasOnly(['text'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000;
+        // The writer, the post's owner (moderating their own post) or an admin can delete
+        allow delete: if isAuthenticated()
+          && (resource.data.userId == request.auth.uid || postOwner() == request.auth.uid || isAdmin());
       }
     }
 
-    // ── Top-level comments ────────────────────────────────────────────────────
+    // ── Top-level comments: not used by the app (comments live under each post) ──
     match /comments/{commentId} {
       allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update: if isOwner(resource.data.userId) || isAdmin();
+      allow create, update: if false;
       allow delete: if isOwner(resource.data.userId) || isAdmin();
     }
 
@@ -513,6 +547,29 @@ service cloud.firestore {
       function membersCanPost(communityId) {
         return get(/databases/$(database)/documents/communities/$(communityId)).data.membersCanPost == true;
       }
+      // Members may only move a counter by one step, and a like adds/removes their OWN name (same as #4)
+      function cOld(f) { return resource.data.get(f, 0); }
+      function cNew(f) { return request.resource.data.get(f, 0); }
+      function cOldLikers() { return resource.data.get('likedBy', []); }
+      function cNewLikers() { return request.resource.data.get('likedBy', []); }
+      function communityLike() {
+        return changed().hasOnly(['likeCount', 'likedBy', 'updatedAt'])
+          && !(request.auth.uid in cOldLikers())
+          && cNewLikers().toSet() == cOldLikers().toSet().union([request.auth.uid].toSet())
+          && cNewLikers().size() == cOldLikers().size() + 1
+          && cNew('likeCount') == cOld('likeCount') + 1;
+      }
+      function communityUnlike() {
+        return changed().hasOnly(['likeCount', 'likedBy', 'updatedAt'])
+          && request.auth.uid in cOldLikers()
+          && cNewLikers().toSet() == cOldLikers().toSet().difference([request.auth.uid].toSet())
+          && cNewLikers().size() < cOldLikers().size()
+          && cNew('likeCount') == cOld('likeCount') - 1;
+      }
+      function communityCommentCount() {
+        return changed().hasOnly(['commentCount', 'updatedAt'])
+          && (cNew('commentCount') == cOld('commentCount') + 1 || cNew('commentCount') == cOld('commentCount') - 1);
+      }
       allow read: if isAuthenticated() && (
         isCommunityMember(resource.data.communityId) ||
         isCommunityOwner(resource.data.communityId) ||
@@ -526,8 +583,7 @@ service cloud.firestore {
         resource.data.authorId == request.auth.uid ||
         isCommunityOwner(resource.data.communityId) ||
         isAdmin() ||
-        (isCommunityMember(resource.data.communityId) &&
-          changed().hasOnly(['likes', 'likeCount', 'likedBy', 'comments', 'commentsCount', 'commentCount', 'updatedAt']))
+        (isCommunityMember(resource.data.communityId) && (communityLike() || communityUnlike() || communityCommentCount()))
       );
       allow delete: if isAuthenticated() && (
         resource.data.authorId == request.auth.uid ||
@@ -536,11 +592,26 @@ service cloud.firestore {
       );
 
       match /comments/{commentId} {
-        allow read: if isAuthenticated();
-        allow create: if isAuthenticated();
-        allow update: if isAuthenticated() && resource.data.userId == request.auth.uid;
+        // Same people who can see the post: active members, the community owner, admins
+        function postCommunity() { return get(/databases/$(database)/documents/community_posts/$(postId)).data.communityId; }
+        function insider() {
+          return isCommunityMember(postCommunity()) || isCommunityOwner(postCommunity()) || isAdmin();
+        }
+        allow read: if isAuthenticated() && insider();
+        allow create: if isAuthenticated() && insider()
+          && request.resource.data.keys().hasOnly(['id', 'postId', 'userId', 'text', 'createdAt'])
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.get('id', commentId) == commentId
+          && request.resource.data.get('postId', postId) == postId
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000;
+        allow update: if isAuthenticated() && resource.data.userId == request.auth.uid
+          && changed().hasOnly(['text'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000;
         allow delete: if isAuthenticated() && (
-          resource.data.userId == request.auth.uid || isAdmin()
+          resource.data.userId == request.auth.uid || isCommunityOwner(postCommunity()) || isAdmin()
         );
       }
     }
