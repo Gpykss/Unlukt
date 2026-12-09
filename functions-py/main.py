@@ -445,7 +445,12 @@ def resolveCoHostRequest(req: https_fn.Request) -> https_fn.Response:
 # ═════════════════════════════════════════════════════════════════════════════
 # Firestore triggers (no user waiting — errors are only logged)
 # ═════════════════════════════════════════════════════════════════════════════
-@firestore_fn.on_document_created(document="user_profiles/{uid}", region="europe-west1",
+# The database lives in europe-west1 (Belgium). A trigger running in us-central1 (Iowa) gets every
+# event shipped across the Atlantic and back, and each read/write it does crosses again: that was
+# the delay (e.g. a paid video taking long to get its watermark). Triggers run next to the database.
+DB_REGION = "europe-west1"
+
+@firestore_fn.on_document_created(region=DB_REGION, document="user_profiles/{uid}",
                                   memory=options.MemoryOption.MB_256, secrets=[RESEND_API_KEY])
 def onUserCreatedWelcome(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     profile = data(event.data)
@@ -454,7 +459,7 @@ def onUserCreatedWelcome(event: firestore_fn.Event[firestore_fn.DocumentSnapshot
         emails.send(RESEND_API_KEY.value, to=profile["email"], subject=subject, body_html=body)
 
 
-@firestore_fn.on_document_updated(document="users/{userId}", secrets=[RESEND_API_KEY])
+@firestore_fn.on_document_updated(region=DB_REGION, document="users/{userId}", secrets=[RESEND_API_KEY])
 def onUserUpdated(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.DocumentSnapshot]]) -> None:
     """KYC status changed → email the admin / the creator; approved → maybe a founding Ambassador.
 
@@ -478,7 +483,7 @@ def onUserUpdated(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.Doc
             log.info("Ambassador check for %s: %s", uid, ambassador.grant_founding_ambassador(db(), uid))
 
 
-@firestore_fn.on_document_created(document="withdrawals/{wId}", secrets=[RESEND_API_KEY])
+@firestore_fn.on_document_created(region=DB_REGION, document="withdrawals/{wId}", secrets=[RESEND_API_KEY])
 def onWithdrawalRequested(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     w = data(event.data)
     if not w:
@@ -493,7 +498,7 @@ def onWithdrawalRequested(event: firestore_fn.Event[firestore_fn.DocumentSnapsho
     emails.send(RESEND_API_KEY.value, to=emails.ADMIN_EMAIL, subject=subject, body_html=body)
 
 
-@firestore_fn.on_document_created(document="payouts/{pId}", secrets=[RESEND_API_KEY])
+@firestore_fn.on_document_created(region=DB_REGION, document="payouts/{pId}", secrets=[RESEND_API_KEY])
 def onPayoutRequested(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     p = data(event.data)
     if not p:
@@ -503,7 +508,7 @@ def onPayoutRequested(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | 
     emails.send(RESEND_API_KEY.value, to=emails.ADMIN_EMAIL, subject=subject, body_html=body)
 
 
-@firestore_fn.on_document_updated(document="withdrawals/{wId}", secrets=[RESEND_API_KEY])
+@firestore_fn.on_document_updated(region=DB_REGION, document="withdrawals/{wId}", secrets=[RESEND_API_KEY])
 def onWithdrawalDecision(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.DocumentSnapshot]]) -> None:
     before, after = data(event.data.before), data(event.data.after)
     if before.get("status") == after.get("status") or after.get("status") not in ("approved", "completed", "rejected"):
@@ -519,7 +524,7 @@ def onWithdrawalDecision(event: firestore_fn.Event[firestore_fn.Change[firestore
         emails.send(RESEND_API_KEY.value, to=to, subject=subject, body_html=body)
 
 
-@firestore_fn.on_document_written(document="posts/{postId}", memory=options.MemoryOption.MB_512)
+@firestore_fn.on_document_written(region=DB_REGION, document="posts/{postId}", memory=options.MemoryOption.MB_512)
 def protectPostMedia(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.DocumentSnapshot | None]]) -> None:
     before = data(event.data.before) if event.data.before and event.data.before.exists else None
     after = data(event.data.after) if event.data.after and event.data.after.exists else None
@@ -535,13 +540,13 @@ def protectPostMedia(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.
     media.protect_post(db(), event.params["postId"], after)
 
 
-@firestore_fn.on_document_created(document="conversations/{conversationId}/messages/{messageId}",
+@firestore_fn.on_document_created(region=DB_REGION, document="conversations/{conversationId}/messages/{messageId}",
                                   memory=options.MemoryOption.MB_512)
 def protectMessageMedia(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     media.protect_message(db(), event.params["conversationId"], event.params["messageId"], data(event.data))
 
 
-@firestore_fn.on_document_created(document="video_jobs/{jobId}", secrets=[BUNNY_STORAGE_PASSWORD],
+@firestore_fn.on_document_created(region=DB_REGION, document="video_jobs/{jobId}", secrets=[BUNNY_STORAGE_PASSWORD],
                                   memory=options.MemoryOption.GB_4, cpu=2, timeout_sec=540)
 def stampPaidVideo(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None]) -> None:
     """Background: burn "unlukt.com/@creator" into a paid video (queued by uploadToBunny)."""
@@ -550,7 +555,7 @@ def stampPaidVideo(event: firestore_fn.Event[firestore_fn.DocumentSnapshot | Non
         log.info("video stamp %s: %s", event.params["jobId"], watermark.run_video_job(db(), event.params["jobId"], job))
 
 
-@firestore_fn.on_document_updated(document="subscriptions/{subId}")
+@firestore_fn.on_document_updated(region=DB_REGION, document="subscriptions/{subId}")
 def onSubscriptionChange(event: firestore_fn.Event[firestore_fn.Change[firestore_fn.DocumentSnapshot]]) -> None:
     """An active subscription stopped (cancelled / expired / refunded) → one subscriber fewer.
     (subscribe() adds the 1 back when it becomes active again.)"""
